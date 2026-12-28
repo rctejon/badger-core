@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "badger_core_known",
+    o3 = True,
+    deps = [
+        "//badger_core",
+        "//badger_math",
+        "@rattle//library/std",
+    ],
+)

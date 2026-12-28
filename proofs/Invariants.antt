@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.badger_core.crate.given use hash-leaf_fx-given, hash-leaf_u32-given, hash-node-given
+from Rattle.badger_core.specs.Hash use join, k0, k1, k2, k3, lane, mix, node, plus, raw_bits, same
+from std.List use List, foldl
+from std.Path use ◌≡◌
+
+-- Every lane is where the spec has it after the same turns.
+abbrev Lanes : {A : Type 0} → (bits : A → ℕ) → List A → (seed turn a b c d : ℕ) → Type 0
+Lanes bits words seed turn a b c d =
+    (a ≡ lane bits words (mix (plus seed k0)) 0 turn) × (b ≡ lane bits words (mix (plus seed k1)) 2 turn)
+    × (c ≡ lane bits words (mix (plus seed k2)) 4 turn) × (d ≡ lane bits words (mix (plus seed k3)) 6 turn)
+
+abbrev pub hash-leaf_u32 {𝓁} : hash-leaf_u32-given {𝓁, _}
+hash-leaf_u32 = record {
+  loop-turn! = λ now. Lanes same now.words!.now now.seed! now.turn! now.a! now.b! now.c! now.d!;
+}
+
+abbrev pub hash-leaf_fx {𝓁} : hash-leaf_fx-given {𝓁, _}
+hash-leaf_fx = record {
+  loop-turn! = λ now. Lanes raw_bits now.words!.now now.seed! now.turn! now.a! now.b! now.c! now.d!;
+}
+
+-- Joining the children that are left gives the whole node.
+abbrev pub hash-node {𝓁} : hash-node-given {𝓁, _}
+hash-node = record {
+  loop-child = λ now. foldl join now.hash now.child-iterator ≡ node now.seed now.children.now;
+}

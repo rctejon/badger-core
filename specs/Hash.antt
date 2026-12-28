@@ -1,0 +1,87 @@
+-- The state hash, version 1. HASH.md has it in words.
+-- Clauses see a u32 or u64 as a natural number. Every sum and product here is modulo 2^64.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from Rattle.core.specs.Numbers.Int use unsigned
+from RattleIntegers.Integer use ℤ
+from native.List use get_elem?, length
+from std.List use List, foldl
+from std.Option use none, some
+
+-- The first 64 bits after the point of the square roots of 3, 5, 7, 11, 13 and 17.
+abbrev pub k0 : ℕ
+k0 = 0xbb67_ae85_84ca_a73b
+abbrev pub k1 : ℕ
+k1 = 0x3c6e_f372_fe94_f82b
+abbrev pub k2 : ℕ
+k2 = 0xa54f_f53a_5f1d_36f1
+abbrev pub k3 : ℕ
+k3 = 0x510e_527f_ade6_82d1
+abbrev pub k4 : ℕ
+k4 = 0x9b05_688c_2b3e_6c1f
+abbrev pub k5 : ℕ
+k5 = 0x1f83_d9ab_fb41_bd6b
+
+abbrev pub plus : ℕ → ℕ → ℕ
+plus x y = (x + y) % 2 ^ 64
+
+abbrev pub times : ℕ → ℕ → ℕ
+times x y = x * y % 2 ^ 64
+
+-- x, with its own upper bits laid over the lower ones by xor.
+abbrev pub fold_down : (bits x : ℕ) → ℕ
+fold_down bits x = bit_xor x (x / 2 ^ bits)
+
+unfoldable pub mix : ℕ → ℕ
+mix x = fold_down 32 (times (fold_down 29 (times (fold_down 32 x) k0)) k2)
+
+abbrev pub child_seed : (seed index : ℕ) → ℕ
+child_seed seed index = mix (plus (plus seed k4) index)
+
+abbrev pub start : (seed count : ℕ) → ℕ
+start seed count = mix (plus (mix (plus seed k5)) count)
+
+abbrev pub join : (so_far next : ℕ) → ℕ
+join so_far next = mix (plus so_far next)
+
+-- A node of the tree: its children's hashes, joined in order.
+abbrev pub node : (seed : ℕ) → (children : List ℕ) → ℕ
+node seed children = foldl join (start seed (length children)) children
+
+-- Two words of 32 bits as one of 64. The first is the low half.
+abbrev pub pair : (low high : ℕ) → ℕ
+pair low high = bit_or low (high * 2 ^ 32 % 2 ^ 64)
+
+unfoldable pub step : (lane word : ℕ) → ℕ
+step lane word = times (rotate_left 64 (plus lane (times word k3)) 31) k1
+
+abbrev pub finish : (seed count a b c d : ℕ) → ℕ
+finish seed count a b c d = join (join (join (join (start seed count) a) b) c) d
+
+-- What a column's element is as a word of 32 bits.
+abbrev pub same : ℕ → ℕ
+same word = word
+
+abbrev pub raw_bits : ℤ → ℕ
+raw_bits number = unsigned 32 number
+
+-- Word i of a block, or 0 after its end.
+abbrev pub word : {A : Type 0} → (bits : A → ℕ) → List A → ℕ → ℕ
+word bits words i = elim (get_elem? words i) [ none ↦ 0 | some it ↦ bits it ]
+
+-- A lane after some turns. Turn t reads the words 8 t + place and the one after it.
+unfoldable pub lane : {A : Type 0} → (bits : A → ℕ) → List A → (first place turns : ℕ) → ℕ
+lane _ _ first _ zero = first
+lane bits words first place (suc t) =
+    step (lane bits words first place t) (pair (word bits words (t * 8 + place)) (word bits words (t * 8 + place + 1)))
+
+-- The hash of a block. The last turn may read past the end, where every word is 0.
+abbrev pub leaf : {A : Type 0} → (bits : A → ℕ) → (seed : ℕ) → List A → ℕ
+leaf bits seed words =
+    let turns = (length words + 7) / 8 in
+    finish seed (length words)
+      (lane bits words (mix (plus seed k0)) 0 turns)
+      (lane bits words (mix (plus seed k1)) 2 turns)
+      (lane bits words (mix (plus seed k2)) 4 turns)
+      (lane bits words (mix (plus seed k3)) 6 turns)

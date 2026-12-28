@@ -1,0 +1,6 @@
+//! The simulation heart of Badger Engine. So far: `hash`, the state hash that `HASH.md` defines.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod hash;

@@ -1,0 +1,309 @@
+//! Tests of the state hash. `vectors` prints the frozen vectors, `quality` looks for collisions, `time` reads the clock.
+
+#![dialect(Rust)]
+
+use std::hint::black_box;
+use std::time::Instant;
+
+use badger_core::hash::{BLOCK_ROWS, child_seed, join, leaf_fx, leaf_u32, mix, node, start};
+use badger_math::Fx;
+
+/// The test's own source of numbers (xorshift64), which shares nothing with the hash.
+struct Numbers {
+    state: u64,
+}
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state
+    }
+}
+
+fn hex(value: u64) -> String {
+    format!("{:04x}_{:04x}_{:04x}_{:04x}", value >> 48, value >> 32 & 0xffff, value >> 16 & 0xffff, value & 0xffff)
+}
+
+fn say(good: bool, text: String) -> bool {
+    println!("{} {text}", if good { "PASS" } else { "FAIL" });
+    good
+}
+
+fn column(seed: u64, words: &[u32], width: usize) -> u64 {
+    let blocks: Vec<u64> = words
+        .chunks((BLOCK_ROWS * width).max(1))
+        .enumerate()
+        .map(|(i, block)| leaf_u32(child_seed(seed, i as u64), block))
+        .collect();
+    node(seed, &blocks)
+}
+
+/// The same vectors as `hash.py` prints.
+fn vectors() {
+    println!("vector mix(1) {}", hex(mix(1)));
+    println!("vector child_seed(7, 3) {}", hex(child_seed(7, 3)));
+    println!("vector join(start(7, 2), 5) {}", hex(join(start(7, 2), 5)));
+    let words: Vec<u32> = (0..6200u32).map(|i| i.wrapping_mul(0x9e37_79b1)).collect();
+    for (seed, count) in [(0, 0), (0, 1), (1, 1), (0, 7), (0, 8), (0, 9), (42, 1024), (42, 3072), (42, 3000)] {
+        println!("vector leaf seed {seed} words {count} {}", hex(leaf_u32(seed, &words[..count])));
+    }
+    println!("vector leaf seed 0 zeros 8 {}", hex(leaf_u32(0, &[0; 8])));
+    println!("vector node seed 3 children 5 6 7 {}", hex(node(3, &[5, 6, 7])));
+    let signed = [Fx::from_raw(-1), Fx::from_raw(2), Fx::from_raw(-3)];
+    println!("vector leaf seed 11 words -1 2 -3 {}", hex(leaf_fx(11, &signed)));
+    for (count, width) in [(0, 1), (1024, 1), (1025, 1), (3072, 3), (6200, 3), (6200, 2)] {
+        println!("vector column seed 9 words {count} width {width} {}", hex(column(9, &words[..count], width)));
+    }
+}
+
+fn single_bits(numbers: &mut Numbers) -> bool {
+    let mut flips = 0;
+    let mut missed = 0;
+    for count in [1, 2, 5, 8, 13, 1024, 3072] {
+        for kind in 0..3 {
+            let mut words: Vec<u32> = (0..count)
+                .map(|i| match kind {
+                    0 => 0,
+                    1 => i as u32,
+                    _ => numbers.next() as u32,
+                })
+                .collect();
+            let base = leaf_u32(5, &words);
+            for i in 0..count {
+                for bit in 0..32 {
+                    words[i] ^= 1 << bit;
+                    flips += 1;
+                    if leaf_u32(5, &words) == base {
+                        missed += 1;
+                    }
+                    words[i] ^= 1 << bit;
+                }
+            }
+        }
+    }
+    say(missed == 0, format!("single bits: {flips} flips, {missed} missed"))
+}
+
+/// All 64 bits must differ. The lower and upper 32 alone should collide about as often as random numbers.
+fn no_collisions(name: &str, mut hashes: Vec<u64>) -> bool {
+    let count = hashes.len();
+    let pairs = |values: &mut Vec<u64>| {
+        values.sort_unstable();
+        let mut same = 0;
+        for i in 1..values.len() {
+            if values[i] == values[i - 1] {
+                same += 1;
+            }
+        }
+        same
+    };
+    let mut low: Vec<u64> = hashes.iter().map(|h| *h & 0xffff_ffff).collect();
+    let mut high: Vec<u64> = hashes.iter().map(|h| *h >> 32).collect();
+    let (same, low, high) = (pairs(&mut hashes), pairs(&mut low), pairs(&mut high));
+    let expected = count as f64 * count as f64 / 8_589_934.592 / 1000.0;
+    say(same == 0, format!("{name}: {count} inputs, {same} collisions (low half {low}, high half {high}, random would give {expected:.1})"))
+}
+
+fn collisions() -> bool {
+    let mut good = true;
+    let mut all = Vec::new();
+
+    let mut words = vec![0u32; 1024];
+    let mut hashes = Vec::new();
+    for i in 0..400_000u32 {
+        words[0] = i;
+        hashes.push(leaf_u32(0, &words));
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("counters in word 0", hashes);
+
+    // One word set: every place, every single bit, and small negative numbers. Skips word 0, which is above.
+    let mut words = vec![0u32; 1024];
+    let mut hashes = Vec::new();
+    for i in 1..1024 {
+        for bit in 0..32 {
+            words[i] = 1 << bit;
+            hashes.push(leaf_u32(0, &words));
+        }
+        for n in 1..65u32 {
+            words[i] = 0u32.wrapping_sub(n);
+            {
+                hashes.push(leaf_u32(0, &words));
+            }
+        }
+        words[i] = 0;
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("one word set", hashes);
+
+    // Two bits set, anywhere in the first 40 words (five turns, so each lane meets itself).
+    let mut words = vec![0u32; 40];
+    let mut hashes = Vec::new();
+    for a in 0..1280 {
+        words[a / 32] ^= 1 << (a % 32);
+        for b in a + 1..1280 {
+            words[b / 32] ^= 1 << (b % 32);
+            hashes.push(leaf_u32(0, &words));
+            words[b / 32] ^= 1 << (b % 32);
+        }
+        words[a / 32] ^= 1 << (a % 32);
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("two bits set", hashes);
+
+    // Two words of a counting block swapped.
+    let mut words: Vec<u32> = (0..1024).collect();
+    let mut hashes = Vec::new();
+    for a in 0..1024 {
+        for b in a + 1..1024 {
+            words.swap(a, b);
+            hashes.push(leaf_u32(0, &words));
+            words.swap(a, b);
+        }
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("two words swapped", hashes);
+
+    // Two neighbours of one lane change by small steps: the case where a weak mixer cancels out.
+    let mut words = vec![0u32; 16];
+    let mut hashes = Vec::new();
+    for a in 0..700 {
+        for b in 0..700 {
+            words[0] = a;
+            words[8] = b;
+            hashes.push(leaf_u32(0, &words));
+        }
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("two counters in one lane", hashes);
+
+    // Two words set, one or two turns apart in each half of a lane: single bits, small numbers and their negatives,
+    // on a random block, so that the lanes are in no special state.
+    let mut numbers = Numbers { state: 0x0bad_9e37_0000_0001 };
+    let base: Vec<u32> = (0..24).map(|_| numbers.next() as u32).collect();
+    let mut values: Vec<u32> = (0..32).map(|bit| 1 << bit).collect();
+    values.extend((0..32).map(|bit| 0u32.wrapping_sub(1 << bit)).filter(|v| *v != 1 << 31));
+    values.extend((0..200u32).filter(|v| v.count_ones() > 1));
+    values.extend((3..200u32).filter(|v| v.count_ones() > 1).map(|v| 0u32.wrapping_sub(v)));
+    let mut hashes = Vec::new();
+    for (i, j) in [(0, 8), (0, 9), (1, 8), (1, 9), (0, 16), (1, 17)] {
+        for a in &values {
+            for b in &values {
+                let mut words = base.clone();
+                words[i] = words[i].wrapping_add(*a);
+                words[j] = words[j].wrapping_add(*b);
+                hashes.push(leaf_u32(0, &words));
+            }
+        }
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("two words of a lane, small steps", hashes);
+
+    // Same zeros, other length or other seed.
+    let words = vec![0u32; 3072];
+    let mut hashes = Vec::new();
+    for count in 0..3073 {
+        hashes.push(leaf_u32(1 << 40, &words[..count]));
+    }
+    for seed in 0..100_000 {
+        hashes.push(leaf_u32(child_seed(77, seed), &words[..8]));
+    }
+    all.extend_from_slice(&hashes);
+    good &= no_collisions("lengths and seeds", hashes);
+
+    good &= no_collisions("all together", all);
+    good
+}
+
+fn avalanche(numbers: &mut Numbers) -> bool {
+    let samples = 400;
+    let mut by_output = [0u64; 64];
+    let mut least = 1.0;
+    let mut most = 0.0;
+    let mut flips = 0;
+    // 13 words: one full turn and a short one. Every input bit, both random and nearly empty blocks.
+    for i in 0..13 {
+        for bit in 0..32 {
+            let mut changed = 0;
+            for sample in 0..samples {
+                let mut words = [0u32; 13];
+                if sample % 2 == 0 {
+                    for word in &mut words {
+                        *word = numbers.next() as u32;
+                    }
+                } else {
+                    words[sample / 2 % 13] = sample as u32;
+                }
+                let before = leaf_u32(3, &words);
+                words[i] ^= 1 << bit;
+                let difference = before ^ leaf_u32(3, &words);
+                changed += difference.count_ones();
+                for out in 0..64 {
+                    by_output[out] += difference >> out & 1;
+                }
+                flips += 1;
+            }
+            let share = changed as f64 / (samples as f64 * 64.0);
+            if share < least {
+                least = share;
+            }
+            if share > most {
+                most = share;
+            }
+        }
+    }
+    let total: u64 = by_output.iter().sum();
+    let mean = total as f64 / (flips as f64 * 64.0);
+    let worst = by_output.iter().map(|n| (*n as f64 / flips as f64 - 0.5).abs()).fold(0.0, f64::max);
+    say(
+        (mean - 0.5).abs() < 0.005 && least > 0.48 && most < 0.52 && worst < 0.01,
+        format!("avalanche: {flips} flips, mean {:.3}%, by input bit {:.2}% to {:.2}%, output bits within {:.2} points of 50%",
+            mean * 100.0, least * 100.0, most * 100.0, worst * 100.0),
+    )
+}
+
+/// 3 MB as 250 blocks of 1,024 rows of three numbers, 1,000 times after a warm-up. The limit of gate G2 is 1 ms.
+fn time(numbers: &mut Numbers) -> bool {
+    let rows: Vec<[Fx; 3]> = (0..250_000).map(|_| [0; 3].map(|_: i32| Fx::from_raw(numbers.next() as i32))).collect();
+    let mut times: Vec<u64> = Vec::new();
+    let mut blocks: Vec<u64> = Vec::new();
+    for turn in 0..1100 {
+        let begin = Instant::now();
+        blocks.clear();
+        for (i, block) in black_box(&rows[..]).chunks(BLOCK_ROWS).enumerate() {
+            blocks.push(leaf_fx(child_seed(1, i as u64), block.as_flattened()));
+        }
+        black_box(node(1, &blocks));
+        if turn >= 100 {
+            times.push(begin.elapsed().as_nanos() as u64);
+        }
+    }
+    times.sort_unstable();
+    let ms = |i: usize| times[i] as f64 / 1e6;
+    say(ms(500) < 1.0, format!("3 MB: min {:.4}, median {:.4}, p95 {:.4}, max {:.4} ms (limit 1 ms)", ms(0), ms(500), ms(950), ms(999)))
+}
+
+fn main() {
+    let mut numbers = Numbers { state: 0x1234_5678_9abc_def1 };
+    let good = match std::env::args().nth(1).as_deref() {
+        Some("vectors") => {
+            vectors();
+            true
+        }
+        Some("quality") => {
+            let bits = single_bits(&mut numbers);
+            let same = collisions();
+            avalanche(&mut numbers) && bits && same
+        }
+        Some("time") => time(&mut numbers),
+        _ => {
+            println!("usage: vectors | quality | time");
+            false
+        }
+    };
+    if !good {
+        std::process::exit(1);
+    }
+}

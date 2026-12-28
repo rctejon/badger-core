@@ -1,0 +1,17 @@
+[
+    ("a lane turned by 30 bits, not 31", "src/hash.rt",
+     ".rotate_left(31)", ".rotate_left(30)",
+     "hash-step", {"returns"}),
+    ("a constant of the mixer changed", "src/hash.rt",
+     "(x ^ (x >> 29)).wrapping_mul(K2)", "(x ^ (x >> 29)).wrapping_mul(K3)",
+     "hash-mix", {"returns"}),
+    ("the two halves of a word swapped", "src/hash.rt",
+     "low as u64 | (high as u64) << 32", "high as u64 | (low as u64) << 32",
+     "hash-pair", {"returns"}),
+    ("a read one past the end of a block", "src/hash.rt",
+     "if i < words.len() { $as_u32(words[i]) }", "if i <= words.len() { $as_u32(words[i]) }",
+     "hash-u32_at hash-fx_at", {"in_bounds-words!"}),
+    ("children joined to the wrong start", "src/hash.rt",
+     "start(seed, children.len() as u64)", "start(seed, 0)",
+     "hash-node", {"loop-child-init"}),
+]

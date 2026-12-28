@@ -1,0 +1,183 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Hash ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.badger_core.crate.needs use
+    hash-leaf_fx-loop-turn!-preserved-goal, hash-leaf_fx-returns-goal, hash-leaf_u32-loop-turn!-preserved-goal,
+    hash-leaf_u32-returns-goal
+from Rattle.badger_core.specs.Hash use
+    finish, fold_down, k0, k1, k2, k3, lane, mix, pair, plus, raw_bits, same, step, times, word
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.List use List
+from std.Option use none, some
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What the two shut definitions are, for the default tactic.
+pub mix_is : (x : ℕ) → mix x ≡ fold_down 32 (times (fold_down 29 (times (fold_down 32 x) k0)) k2)
+unfolding mix
+mix_is _ = refl
+
+pub step_is : (lane word : ℕ) → step lane word ≡ times (rotate_left 64 (plus lane (times word k3)) 31) k1
+unfolding step
+step_is _ _ = refl
+
+mod _ {A : Type 0} (bits : A → ℕ) (words : List A) where
+  -- A word inside the block, and one after its end.
+  pub inside : (i : ℕ) (it : A) → get_elem? words i ≡ some it → word bits words i ≡ bits it
+  inside i it is = ap (λ found. elim found [ none ↦ 0 | some x ↦ bits x ]) is
+
+  pub outside : (i : ℕ) → length words ≤ i → word bits words i ≡ 0
+  outside i past = ap (λ found. elim found [ none ↦ 0 | some x ↦ bits x ]) (get_elem?-eq-none words past)
+
+  pub lane_first : (first place : ℕ) → lane bits words first place 0 ≡ first
+  unfolding lane
+  lane_first first place = refl
+
+  pub lane_next : (first place t : ℕ) → lane bits words first place (suc t)
+      ≡ step (lane bits words first place t)
+          (pair (word bits words (t * 8 + place)) (word bits words (t * 8 + place + 1)))
+  unfolding lane
+  lane_next first place t = refl
+
+  -- What a loop read at i is the spec's word there.
+  pub read : {i j : ℕ} {it : A} {low : ℕ} → get_elem? words i ≡ some it → low ≡ bits it → j ≡ i → low ≡ word bits words j
+  read {i} {it = it} is low_is same_place = low_is ∙ sym (ap (word bits words) same_place ∙ inside i it is)
+
+  -- One turn more, for one lane.
+  pub advance : (first place t : ℕ) {u a low high joined next : ℕ}
+      → a ≡ lane bits words first place t → u ≡ suc t
+      → low ≡ word bits words (t * 8 + place) → high ≡ word bits words (t * 8 + place + 1)
+      → joined ≡ pair low high → next ≡ step a joined → next ≡ lane bits words first place u
+  advance first place t {u = u} a_is u_is low_is high_is joined_is next_is =
+      next_is ∙ (λ k. step (a_is k) ((joined_is ∙ (λ m. pair (low_is m) (high_is m))) k))
+      ∙ sym (ap (lane bits words first place) u_is ∙ lane_next first place t)
+
+pub hash-leaf_u32-loop-turn!-preserved {𝓁} : hash-leaf_u32-loop-turn!-preserved-goal {𝓁}
+hash-leaf_u32-loop-turn!-preserved known =
+    let t = known.loop-turn!.turn! in
+    let words = known.args.words!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    ( advance same words _ 0 t a (next known.loop-turn!-test.is known.turns!.range)
+        (read same words known.element-words!.is known.same.ensures.value (omega only (known.i!2.is)))
+        (read same words known.element-words!-2.is known.same-2.ensures.value (omega only (known.i!2.is)))
+        known.pair.ensures.value known.step-a!.ensures.value
+    , advance same words _ 2 t b (next known.loop-turn!-test.is known.turns!.range)
+        (read same words known.element-words!-3.is known.same-3.ensures.value (omega only (known.i!2.is)))
+        (read same words known.element-words!-4.is known.same-4.ensures.value (omega only (known.i!2.is)))
+        known.pair-2.ensures.value known.step-b!.ensures.value
+    , advance same words _ 4 t c (next known.loop-turn!-test.is known.turns!.range)
+        (read same words known.element-words!-5.is known.same-5.ensures.value (omega only (known.i!2.is)))
+        (read same words known.element-words!-6.is known.same-6.ensures.value (omega only (known.i!2.is)))
+        known.pair-3.ensures.value known.step-c!.ensures.value
+    , advance same words _ 6 t d (next known.loop-turn!-test.is known.turns!.range)
+        (read same words known.element-words!-7.is known.same-7.ensures.value (omega only (known.i!2.is)))
+        (read same words known.element-words!-8.is known.same-8.ensures.value (omega only (known.i!2.is)))
+        known.pair-4.ensures.value known.step-d!.ensures.value )
+  where
+    next : {t turns space : ℕ} → t < turns → turns < space → (t + 1) % space ≡ suc t
+    next below fits = grind (auto, below, fits)
+
+pub hash-leaf_u32-returns {𝓁} : hash-leaf_u32-returns-goal {𝓁}
+hash-leaf_u32-returns known =
+    let t = known.loop-turn!.turn! in
+    let words = known.args.words!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    let done : t ≡ known.turns!.result = omega only (known.loop-turn!.is-between, known.loop-turn!-test.is) in
+    known.finish.ensures.value ∙ elim known.if-i!-len.branch
+      [ inl way ↦
+          let more : (length words + 7) / 8 ≡ suc t =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          let place : t * 8 ≡ known.i!.result = omega only (known.i!.is, done) in
+          λ k. finish known.args.seed! (known.len-3.ensures.value k)
+            ((way.a!-is ∙ advance same words _ 0 t a more
+                (way.u32_at.ensures.value ∙ ap (word same words) (omega only place))
+                (way.u32_at-then-i!-len.ensures.value ∙ ap (word same words) (omega only place))
+                way.pair-then-i!-len.ensures.value way.step-a!-then-i!-len.ensures.value) k)
+            ((way.b!-is ∙ advance same words _ 2 t b more
+                (way.u32_at-then-i!-len-2.ensures.value ∙ ap (word same words) (omega only place))
+                (way.u32_at-then-i!-len-3.ensures.value ∙ ap (word same words) (omega only place))
+                way.pair-then-i!-len-2.ensures.value way.step-b!-then-i!-len.ensures.value) k)
+            ((way.c!-is ∙ advance same words _ 4 t c more
+                (way.u32_at-then-i!-len-4.ensures.value ∙ ap (word same words) (omega only place))
+                (way.u32_at-then-i!-len-5.ensures.value ∙ ap (word same words) (omega only place))
+                way.pair-then-i!-len-3.ensures.value way.step-c!-then-i!-len.ensures.value) k)
+            ((way.d!-is ∙ advance same words _ 6 t d more
+                (way.u32_at-then-i!-len-6.ensures.value ∙ ap (word same words) (omega only place))
+                (way.u32_at-then-i!-len-7.ensures.value ∙ ap (word same words) (omega only place))
+                way.pair-then-i!-len-4.ensures.value way.step-d!-then-i!-len.ensures.value) k)
+      | inr way ↦
+          let all : t ≡ (length words + 7) / 8 =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          λ k. finish known.args.seed! (known.len-3.ensures.value k)
+            ((way.a!-is ∙ a ∙ ap (lane same words _ 0) all) k)
+            ((way.b!-is ∙ b ∙ ap (lane same words _ 2) all) k)
+            ((way.c!-is ∙ c ∙ ap (lane same words _ 4) all) k)
+            ((way.d!-is ∙ d ∙ ap (lane same words _ 6) all) k)
+      ]
+
+pub hash-leaf_fx-loop-turn!-preserved {𝓁} : hash-leaf_fx-loop-turn!-preserved-goal {𝓁}
+hash-leaf_fx-loop-turn!-preserved known =
+    let t = known.loop-turn!.turn! in
+    let words = known.args.words!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    ( advance raw_bits words _ 0 t a (next known.loop-turn!-test.is known.turns!.range)
+        (read raw_bits words known.element-words!.is known.raw_bits.ensures.value (omega only (known.i!2.is)))
+        (read raw_bits words known.element-words!-2.is known.raw_bits-2.ensures.value (omega only (known.i!2.is)))
+        known.pair.ensures.value known.step-a!.ensures.value
+    , advance raw_bits words _ 2 t b (next known.loop-turn!-test.is known.turns!.range)
+        (read raw_bits words known.element-words!-3.is known.raw_bits-3.ensures.value (omega only (known.i!2.is)))
+        (read raw_bits words known.element-words!-4.is known.raw_bits-4.ensures.value (omega only (known.i!2.is)))
+        known.pair-2.ensures.value known.step-b!.ensures.value
+    , advance raw_bits words _ 4 t c (next known.loop-turn!-test.is known.turns!.range)
+        (read raw_bits words known.element-words!-5.is known.raw_bits-5.ensures.value (omega only (known.i!2.is)))
+        (read raw_bits words known.element-words!-6.is known.raw_bits-6.ensures.value (omega only (known.i!2.is)))
+        known.pair-3.ensures.value known.step-c!.ensures.value
+    , advance raw_bits words _ 6 t d (next known.loop-turn!-test.is known.turns!.range)
+        (read raw_bits words known.element-words!-7.is known.raw_bits-7.ensures.value (omega only (known.i!2.is)))
+        (read raw_bits words known.element-words!-8.is known.raw_bits-8.ensures.value (omega only (known.i!2.is)))
+        known.pair-4.ensures.value known.step-d!.ensures.value )
+  where
+    next : {t turns space : ℕ} → t < turns → turns < space → (t + 1) % space ≡ suc t
+    next below fits = grind (auto, below, fits)
+
+pub hash-leaf_fx-returns {𝓁} : hash-leaf_fx-returns-goal {𝓁}
+hash-leaf_fx-returns known =
+    let t = known.loop-turn!.turn! in
+    let words = known.args.words!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    let done : t ≡ known.turns!.result = omega only (known.loop-turn!.is-between, known.loop-turn!-test.is) in
+    known.finish.ensures.value ∙ elim known.if-i!-len.branch
+      [ inl way ↦
+          let more : (length words + 7) / 8 ≡ suc t =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          let place : t * 8 ≡ known.i!.result = omega only (known.i!.is, done) in
+          λ k. finish known.args.seed! (known.len-3.ensures.value k)
+            ((way.a!-is ∙ advance raw_bits words _ 0 t a more
+                (way.fx_at.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                (way.fx_at-then-i!-len.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                way.pair-then-i!-len.ensures.value way.step-a!-then-i!-len.ensures.value) k)
+            ((way.b!-is ∙ advance raw_bits words _ 2 t b more
+                (way.fx_at-then-i!-len-2.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                (way.fx_at-then-i!-len-3.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                way.pair-then-i!-len-2.ensures.value way.step-b!-then-i!-len.ensures.value) k)
+            ((way.c!-is ∙ advance raw_bits words _ 4 t c more
+                (way.fx_at-then-i!-len-4.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                (way.fx_at-then-i!-len-5.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                way.pair-then-i!-len-3.ensures.value way.step-c!-then-i!-len.ensures.value) k)
+            ((way.d!-is ∙ advance raw_bits words _ 6 t d more
+                (way.fx_at-then-i!-len-6.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                (way.fx_at-then-i!-len-7.ensures.value ∙ ap (word raw_bits words) (omega only place))
+                way.pair-then-i!-len-4.ensures.value way.step-d!-then-i!-len.ensures.value) k)
+      | inr way ↦
+          let all : t ≡ (length words + 7) / 8 =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          λ k. finish known.args.seed! (known.len-3.ensures.value k)
+            ((way.a!-is ∙ a ∙ ap (lane raw_bits words _ 0) all) k)
+            ((way.b!-is ∙ b ∙ ap (lane raw_bits words _ 2) all) k)
+            ((way.c!-is ∙ c ∙ ap (lane raw_bits words _ 4) all) k)
+            ((way.d!-is ∙ d ∙ ap (lane raw_bits words _ 6) all) k)
+      ]
+

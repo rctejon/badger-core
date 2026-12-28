@@ -1,0 +1,142 @@
+//! The state hash, version 1. `HASH.md` defines it in words, and `specs/Hash.antt` in formulas that the code is proved
+//! to compute. Integers only, so every machine gets the same numbers.
+//!
+//! A leaf is a block of up to 1,024 rows of one column. Above it, `start`, `child_seed` and `join` make a tree.
+
+use badger_math::Fx;
+
+/// Rows in a block. Only the last block of a column may have fewer.
+pub const BLOCK_ROWS: usize = 1024;
+
+// The first 64 bits after the point of the square roots of 3, 5, 7, 11, 13 and 17. All are odd.
+const K0: u64 = 0xbb67_ae85_84ca_a73b;
+const K1: u64 = 0x3c6e_f372_fe94_f82b;
+const K2: u64 = 0xa54f_f53a_5f1d_36f1;
+const K3: u64 = 0x510e_527f_ade6_82d1;
+const K4: u64 = 0x9b05_688c_2b3e_6c1f;
+const K5: u64 = 0x1f83_d9ab_fb41_bd6b;
+
+/// Spreads every bit over all 64. Two different inputs never give the same output.
+#[inline]
+pub fn mix(x: u64) -> u64
+    ensures { result ≡ specs.mix x }
+{
+    let x = (x ^ (x >> 32)).wrapping_mul(K0);
+    let x = (x ^ (x >> 29)).wrapping_mul(K2);
+    x ^ (x >> 32)
+}
+
+/// The seed of child number `index` of a node.
+#[inline]
+pub fn child_seed(seed: u64, index: u64) -> u64
+    ensures { result ≡ specs.child_seed seed index }
+{
+    mix(seed.wrapping_add(K4).wrapping_add(index))
+}
+
+/// Begins a list of `count` things.
+#[inline]
+pub fn start(seed: u64, count: u64) -> u64
+    ensures { result ≡ specs.start seed count }
+{
+    mix(mix(seed.wrapping_add(K5)).wrapping_add(count))
+}
+
+/// Adds the next hash. The order matters.
+#[inline]
+pub fn join(so_far: u64, next: u64) -> u64
+    ensures { result ≡ specs.join so_far next }
+{
+    mix(so_far.wrapping_add(next))
+}
+
+/// The hash of a node: its children's hashes, joined in order. A column has its blocks, a table its columns.
+pub fn node(seed: u64, children: &[u64]) -> u64
+    ensures { result ≡ specs.node seed children.now }
+{
+    let mut hash = start(seed, children.len() as u64);
+    for child in children {
+        hash = join(hash, *child);
+    }
+    hash
+}
+
+/// Two words as one. The first is the low half.
+#[inline]
+fn pair(low: u32, high: u32) -> u64
+    ensures { result ≡ specs.pair low high }
+{
+    low as u64 | (high as u64) << 32
+}
+
+/// One step of a lane. Both multiplications are needed. The first spreads a small change of the words before it meets
+/// the lane; with only the second, one changed bit could end as one bit of the lane, which the next word can undo.
+#[inline]
+fn step(lane: u64, word: u64) -> u64
+    ensures { result ≡ specs.step lane word }
+{
+    lane.wrapping_add(word.wrapping_mul(K3)).rotate_left(31).wrapping_mul(K1)
+}
+
+/// Joins the four lanes of a leaf of `count` words of 32 bits.
+#[inline]
+fn finish(seed: u64, count: u64, a: u64, b: u64, c: u64, d: u64) -> u64
+    ensures { result ≡ specs.finish seed count a b c d }
+{
+    join(join(join(join(start(seed, count), a), b), c), d)
+}
+
+macro_rules! leaf_of_words {
+    ($leaf:ident, $at:ident, $Word:ty, $bits:path, $as_u32:expr) => {
+        /// Word `i`, or 0 after the end.
+        #[inline]
+        fn $at(words: &[$Word], i: usize) -> u32
+            ensures { result ≡ specs.word $bits words.now i }
+        {
+            if i < words.len() { $as_u32(words[i]) } else { 0 }
+        }
+
+        /// The hash of one block: eight words a turn, two for each of four lanes. A last short turn is filled with zeros.
+        pub fn $leaf(seed: u64, words: &[$Word]) -> u64
+            ensures { result ≡ specs.leaf $bits seed words.now }
+        {
+            let mut a = mix(seed.wrapping_add(K0));
+            let mut b = mix(seed.wrapping_add(K1));
+            let mut c = mix(seed.wrapping_add(K2));
+            let mut d = mix(seed.wrapping_add(K3));
+            let turns = words.len() / 8;
+            for turn in 0..turns {
+                let i = turn * 8;
+                a = step(a, pair($as_u32(words[i]), $as_u32(words[i + 1])));
+                b = step(b, pair($as_u32(words[i + 2]), $as_u32(words[i + 3])));
+                c = step(c, pair($as_u32(words[i + 4]), $as_u32(words[i + 5])));
+                d = step(d, pair($as_u32(words[i + 6]), $as_u32(words[i + 7])));
+            }
+            let i = turns * 8;
+            if i < words.len() {
+                a = step(a, pair($at(words, i), $at(words, i + 1)));
+                b = step(b, pair($at(words, i + 2), $at(words, i + 3)));
+                c = step(c, pair($at(words, i + 4), $at(words, i + 5)));
+                d = step(d, pair($at(words, i + 6), $at(words, i + 7)));
+            }
+            finish(seed, words.len() as u64, a, b, c, d)
+        }
+    };
+}
+
+#[inline]
+fn same(word: u32) -> u32
+    ensures { result ≡ word }
+{
+    word
+}
+
+#[inline]
+fn raw_bits(number: Fx) -> u32
+    ensures { result ≡ specs.raw_bits number }
+{
+    number.raw().cast_unsigned()
+}
+
+leaf_of_words!(leaf_u32, u32_at, u32, specs::same, same);
+leaf_of_words!(leaf_fx, fx_at, Fx, specs::raw_bits, raw_bits);
