@@ -1,3 +1,5 @@
 -- What the contracts of badger-core say, as mathematics.
 pub mod Hash
 pub from Hash use *
+pub mod Clock
+pub from Clock use *

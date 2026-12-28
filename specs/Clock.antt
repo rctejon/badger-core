@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ℕ
+
+-- Parts of a tick in one tick. A microsecond is 60 parts.
+abbrev pub parts : ℕ
+parts = 1_000_000
+
+-- One minute in microseconds: longer pauses are cut to this.
+abbrev pub longest : ℕ
+longest = 60_000_000

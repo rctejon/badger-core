@@ -1,0 +1,45 @@
+//! The fixed tick: 60 a second, however fast or slow the machine draws.
+//!
+//! It never looks at a clock. The program measures how much time went by and passes it in as an input, so a recorded run
+//! gives the same ticks again.
+
+/// Ticks in one second of game time.
+pub const TICKS_PER_SECOND: u64 = 60;
+
+/// Parts of a tick in one tick: a microsecond is 60 parts, so no time is lost to rounding.
+const PARTS: u64 = 1_000_000;
+
+/// The longest pause that counts, one minute in microseconds. A longer one is cut to this.
+const LONGEST: u64 = 60_000_000;
+
+/// The time that went by and hasn't filled a tick yet.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    left: u64,
+    ghost short: { left < specs.parts },
+}
+
+impl Clock {
+    pub const fn new() -> Clock
+        ensures { result.left ≡ 0 }
+    {
+        Clock { left: 0 }
+    }
+
+    /// How many ticks to run after this much time, but no more than `most`: a slow machine then falls behind
+    /// instead of doing ever more ticks for each picture. The time of the ticks that are left out is dropped.
+    pub fn advance(&mut self, microseconds: u64, most: u64) -> u64
+        ensures most { result ≤ most }
+        ensures exact {
+            let all = self.old.left + 60 * microseconds in
+            microseconds ≤ specs.longest → all / specs.parts ≤ most
+            → result * specs.parts + self.new.left ≡ all
+        }
+    {
+        let time = if microseconds > LONGEST { LONGEST } else { microseconds };
+        let all = self.left + time * TICKS_PER_SECOND;
+        let ticks = all / PARTS;
+        self.left = all % PARTS;
+        if ticks > most { most } else { ticks }
+    }
+}
