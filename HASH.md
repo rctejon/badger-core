@@ -32,7 +32,7 @@ A row of several words gives them in order: x, y, z, then the next row's x.
 - **Column:** cut into blocks of 1,024 rows (the last may be shorter; an empty column has 0 blocks). `h = start(seed, blocks)`, then
   `h = join(h, leaf(child_seed(seed, b), block b))` for each block in order.
 - **Table:** `h = start(seed, columns)`, then join each column's hash, made with the seed `child_seed(seed, c)`.
-- **World:** the same over the tables, with `child_seed(root, t)`. Which tables and columns there are, and in which order, comes with the world tree (P2.3).
+- **World:** the same over the tables, with `child_seed(root, t)`. badger-ecs's `reference/STATE.md` says which tables, columns and other parts there are, and in which order. `src/tree.rt` computes it.
 
 ## Why it looks like this
 - **Any change inside one 64-bit word always changes the leaf.** Each lane step can be undone if the rest is known, and so can `join`. So a

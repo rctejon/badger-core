@@ -1,0 +1,103 @@
+//! Replays the commands that badger-ecs's `reference/model.py write` made, and prints for each commit what the model
+//! prints. The hash comes from a tree that has seen every commit so far.
+
+use std::process::ExitCode;
+
+use badger_core::tree::Tree;
+use badger_ecs::{Entity, Queue, Shape, State, Target, Value};
+use badger_math::Fx;
+
+struct Reader {
+    words: Vec<u32>,
+    at: usize,
+}
+
+impl Reader {
+    fn next(&mut self) -> u32 {
+        self.at += 1;
+        self.words[self.at - 1]
+    }
+
+    fn fx(&mut self) -> Fx {
+        Fx::from_raw(self.next() as i32)
+    }
+
+    fn shape(&mut self) -> Shape {
+        [Shape::Fx, Shape::Vec3, Shape::Vec4, Shape::U32, Shape::Link][self.next() as usize]
+    }
+
+    fn shapes(&mut self) -> Vec<Shape> {
+        let count = self.next();
+        (0..count).map(|_| self.shape()).collect()
+    }
+
+    fn value(&mut self) -> Value {
+        match self.shape() {
+            Shape::Fx => Value::Fx(self.fx()),
+            Shape::Vec3 => Value::Vec3([self.fx(), self.fx(), self.fx()]),
+            Shape::Vec4 => Value::Vec4([self.fx(), self.fx(), self.fx(), self.fx()]),
+            Shape::U32 => Value::U32(self.next()),
+            Shape::Link => Value::Link(Entity { index: self.next(), generation: self.next() }),
+        }
+    }
+
+    fn target(&mut self) -> Target {
+        let (kind, first, second) = (self.next(), self.next(), self.next());
+        if kind == 0 { Target::Live(Entity { index: first, generation: second }) } else { Target::New(first) }
+    }
+
+    /// Reads one command into the queue. The codes are the places in `CODES` of `model.py`.
+    fn command(&mut self, queue: &mut Queue) {
+        match self.next() {
+            0 => {
+                queue.spawn();
+            }
+            1 => queue.despawn(self.target()),
+            2 => queue.insert(self.target(), self.next(), self.value()),
+            3 => queue.remove(self.target(), self.next()),
+            4 => queue.tag(self.target(), self.next(), self.next() != 0),
+            5 => queue.link(self.target(), self.target()),
+            6 => queue.unlink(self.target()),
+            7 => queue.set_rare(self.target(), self.next(), self.value()),
+            8 => queue.clear_rare(self.target(), self.next()),
+            9 => queue.pair(self.target(), self.target()),
+            code => panic!("no command has the code {code}"),
+        }
+    }
+}
+
+pub fn hex(value: u64) -> String {
+    format!("{:04x}_{:04x}_{:04x}_{:04x}", value >> 48, value >> 32 & 0xffff, value >> 16 & 0xffff, value & 0xffff)
+}
+
+/// Fails if a new tree of the same state ever has another hash than the one that has seen every commit.
+pub fn replay(file: &str) -> ExitCode {
+    let bytes = std::fs::read(file).expect("the file can be read");
+    let words = bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let mut input = Reader { words, at: 0 };
+    let shapes = input.shapes();
+    let tags = input.next();
+    let rares = input.shapes();
+    let parent = Some(input.next()).filter(|c| *c != u32::MAX);
+    let mut state = State::new(&shapes, tags, &rares, parent);
+    let mut tree = Tree::new();
+    let mut good = true;
+    let mut tick = 0;
+    while input.at < input.words.len() {
+        let mut queues = Vec::new();
+        for _ in 0..input.next() {
+            let mut queue = Queue::new();
+            for _ in 0..input.next() {
+                input.command(&mut queue);
+            }
+            queues.push(queue);
+        }
+        tick += 1;
+        let report = state.commit(&mut queues, tick);
+        let hash = tree.update(&state, tick);
+        good &= report.done && Tree::new().update(&state, tick) == hash;
+        let alive: usize = state.world().tables().iter().map(|table| table.ids().len()).sum();
+        println!("{} {} {alive}", hex(hash), report.skipped);
+    }
+    if good { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

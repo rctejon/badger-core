@@ -1,5 +1,5 @@
-//! The simulation heart of Badger Engine. `hash` is the state hash that `HASH.md` defines, `clock` the fixed tick,
-//! and `tree` the hash of a whole state.
+//! The simulation heart of Badger Engine. `hash` is the state hash that `HASH.md` defines, `tree` the hash of a whole
+//! state, `clock` the fixed tick, and `step` runs a game's systems in one.
 
 #![targets("x86_64-linux")]
 #![total]
