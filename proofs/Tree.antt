@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Tree ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.badger_core.crate.needs use tree-first_block-returns-clause-first-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+low_or_high : (n : ℕ) → (n < 65536 * 65536) ⊎ (65536 * 65536 ≤ n)
+low_or_high n = omega
+
+pub tree-first_block-returns-clause-first {𝓁} : tree-first_block-returns-clause-first-goal {𝓁}
+tree-first_block-returns-clause-first known n is small =
+    let short = known.short.ensures in
+    let given : known.short.result ≡ n = grind only is in
+    let at : n ≡ known.loop-n.n = elim (low_or_high known.loop-n.n) [
+      | inl low ↦ sym given ∙ short.fits low
+      | inr high ↦ absurd (omega only (given, short.most high, small))
+    ] in
+    ( λ k below. known.loop-n.invariant k (omega only (below, at))
+    , elim known.not-then-n-len.branch [
+        | inl way ↦ inl (omega only (at, way.if-n-len.is, known.len.ensures.value))
+        | inr (inl way) ↦ inr (inl (omega only (at, way.if-n-len-then-n-len.is, way.len-then-n-len.ensures.value)))
+        | inr (inr way) ↦ inr (inr (λ e. way.if-deref-deref.is (grind (e, at, way.element-value.is, way.element-value-2.is, auto))))
+      ]
+    )

@@ -1,0 +1,176 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Pairs ⦃this_target : ThisTarget⦄ where
+
+-- Leaves of rows with two words each. The code takes a row as one number of 64 bits; the last lemma here says that
+-- this is the leaf of the words.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.badger_core.crate.needs use
+    hash-leaf_ids-loop-turn!-preserved-goal, hash-leaf_ids-returns-goal, hash-leaf_u64-loop-turn!-preserved-goal,
+    hash-leaf_u64-returns-goal
+from Rattle.badger_core.crate.proofs.Hash use inside, outside, read
+from Rattle.badger_core.specs.Hash use
+    finish, id_bits, k0, k1, k2, k3, lane, lane_of_pairs, leaf, leaf_of_pairs, mix, pair, plus, same, step, word
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (bits : A → ℕ) (rows : List A) where
+  pub pairs_first : (first place : ℕ) → lane_of_pairs bits rows first place 0 ≡ first
+  unfolding lane_of_pairs
+  pairs_first first place = refl
+
+  pairs_next : (first place t : ℕ) → lane_of_pairs bits rows first place (suc t)
+      ≡ step (lane_of_pairs bits rows first place t) (word bits rows (t * 4 + place))
+  unfolding lane_of_pairs
+  pairs_next first place t = refl
+
+  -- One turn more, for one lane.
+  advance_pair : (first place t : ℕ) {u a it next : ℕ} → a ≡ lane_of_pairs bits rows first place t → u ≡ suc t
+      → it ≡ word bits rows (t * 4 + place) → next ≡ step a it → next ≡ lane_of_pairs bits rows first place u
+  advance_pair first place t a_is u_is it_is next_is =
+      next_is ∙ (λ k. step (a_is k) (it_is k)) ∙ sym (ap (lane_of_pairs bits rows first place) u_is ∙ pairs_next first place t)
+
+next : {t turns space : ℕ} → t < turns → turns < space → (t + 1) % space ≡ suc t
+next below fits = grind (auto, below, fits)
+
+pub hash-leaf_ids-loop-turn!-preserved {𝓁} : hash-leaf_ids-loop-turn!-preserved-goal {𝓁}
+hash-leaf_ids-loop-turn!-preserved known =
+    let t = known.loop-turn!.turn! in
+    let rows = known.args.rows!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    ( advance_pair id_bits rows _ 0 t a (next known.loop-turn!-test.is known.turns!.range)
+        (read id_bits rows known.element-rows!.is known.id_bits.ensures.value (omega only (known.i!2.is))) known.step-a!.ensures.value
+    , advance_pair id_bits rows _ 1 t b (next known.loop-turn!-test.is known.turns!.range)
+        (read id_bits rows known.element-rows!-2.is known.id_bits-2.ensures.value (omega only (known.i!2.is))) known.step-b!.ensures.value
+    , advance_pair id_bits rows _ 2 t c (next known.loop-turn!-test.is known.turns!.range)
+        (read id_bits rows known.element-rows!-3.is known.id_bits-3.ensures.value (omega only (known.i!2.is))) known.step-c!.ensures.value
+    , advance_pair id_bits rows _ 3 t d (next known.loop-turn!-test.is known.turns!.range)
+        (read id_bits rows known.element-rows!-4.is known.id_bits-4.ensures.value (omega only (known.i!2.is))) known.step-d!.ensures.value )
+
+pub hash-leaf_ids-returns {𝓁} : hash-leaf_ids-returns-goal {𝓁}
+hash-leaf_ids-returns known =
+    let t = known.loop-turn!.turn! in
+    let rows = known.args.rows!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    let done : t ≡ known.turns!.result = omega only (known.loop-turn!.is-between, known.loop-turn!-test.is) in
+    known.finish.ensures.value ∙ elim known.if-i!-len.branch
+      [ inl way ↦
+          let more : (length rows + 3) / 4 ≡ suc t =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          let place : t * 4 ≡ known.i!.result = omega only (known.i!.is, done) in
+          λ k. finish known.args.seed! (ap (λ n. n * 2) known.len-3.ensures.value k)
+            ((way.a!-is ∙ advance_pair id_bits rows _ 0 t a more
+                (way.id_at.ensures.value ∙ ap (word id_bits rows) (omega only place))
+                way.step-a!-then-i!-len.ensures.value) k)
+            ((way.b!-is ∙ advance_pair id_bits rows _ 1 t b more
+                (way.id_at-then-i!-len.ensures.value ∙ ap (word id_bits rows) (omega only place))
+                way.step-b!-then-i!-len.ensures.value) k)
+            ((way.c!-is ∙ advance_pair id_bits rows _ 2 t c more
+                (way.id_at-then-i!-len-2.ensures.value ∙ ap (word id_bits rows) (omega only place))
+                way.step-c!-then-i!-len.ensures.value) k)
+            ((way.d!-is ∙ advance_pair id_bits rows _ 3 t d more
+                (way.id_at-then-i!-len-3.ensures.value ∙ ap (word id_bits rows) (omega only place))
+                way.step-d!-then-i!-len.ensures.value) k)
+      | inr way ↦
+          let all : t ≡ (length rows + 3) / 4 =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          λ k. finish known.args.seed! (ap (λ n. n * 2) known.len-3.ensures.value k)
+            ((way.a!-is ∙ a ∙ ap (lane_of_pairs id_bits rows _ 0) all) k)
+            ((way.b!-is ∙ b ∙ ap (lane_of_pairs id_bits rows _ 1) all) k)
+            ((way.c!-is ∙ c ∙ ap (lane_of_pairs id_bits rows _ 2) all) k)
+            ((way.d!-is ∙ d ∙ ap (lane_of_pairs id_bits rows _ 3) all) k)
+      ]
+
+pub hash-leaf_u64-loop-turn!-preserved {𝓁} : hash-leaf_u64-loop-turn!-preserved-goal {𝓁}
+hash-leaf_u64-loop-turn!-preserved known =
+    let t = known.loop-turn!.turn! in
+    let rows = known.args.rows!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    ( advance_pair same rows _ 0 t a (next known.loop-turn!-test.is known.turns!.range)
+        (read same rows known.element-rows!.is known.whole.ensures.value (omega only (known.i!2.is))) known.step-a!.ensures.value
+    , advance_pair same rows _ 1 t b (next known.loop-turn!-test.is known.turns!.range)
+        (read same rows known.element-rows!-2.is known.whole-2.ensures.value (omega only (known.i!2.is))) known.step-b!.ensures.value
+    , advance_pair same rows _ 2 t c (next known.loop-turn!-test.is known.turns!.range)
+        (read same rows known.element-rows!-3.is known.whole-3.ensures.value (omega only (known.i!2.is))) known.step-c!.ensures.value
+    , advance_pair same rows _ 3 t d (next known.loop-turn!-test.is known.turns!.range)
+        (read same rows known.element-rows!-4.is known.whole-4.ensures.value (omega only (known.i!2.is))) known.step-d!.ensures.value )
+
+pub hash-leaf_u64-returns {𝓁} : hash-leaf_u64-returns-goal {𝓁}
+hash-leaf_u64-returns known =
+    let t = known.loop-turn!.turn! in
+    let rows = known.args.rows!.now in
+    let (a, b, c, d) = known.loop-turn!.invariant in
+    let done : t ≡ known.turns!.result = omega only (known.loop-turn!.is-between, known.loop-turn!-test.is) in
+    known.finish.ensures.value ∙ elim known.if-i!-len.branch
+      [ inl way ↦
+          let more : (length rows + 3) / 4 ≡ suc t =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          let place : t * 4 ≡ known.i!.result = omega only (known.i!.is, done) in
+          λ k. finish known.args.seed! (ap (λ n. n * 2) known.len-3.ensures.value k)
+            ((way.a!-is ∙ advance_pair same rows _ 0 t a more
+                (way.u64_at.ensures.value ∙ ap (word same rows) (omega only place))
+                way.step-a!-then-i!-len.ensures.value) k)
+            ((way.b!-is ∙ advance_pair same rows _ 1 t b more
+                (way.u64_at-then-i!-len.ensures.value ∙ ap (word same rows) (omega only place))
+                way.step-b!-then-i!-len.ensures.value) k)
+            ((way.c!-is ∙ advance_pair same rows _ 2 t c more
+                (way.u64_at-then-i!-len-2.ensures.value ∙ ap (word same rows) (omega only place))
+                way.step-c!-then-i!-len.ensures.value) k)
+            ((way.d!-is ∙ advance_pair same rows _ 3 t d more
+                (way.u64_at-then-i!-len-3.ensures.value ∙ ap (word same rows) (omega only place))
+                way.step-d!-then-i!-len.ensures.value) k)
+      | inr way ↦
+          let all : t ≡ (length rows + 3) / 4 =
+              omega only (way.if-i!-len.is, known.i!.is, done, known.turns!.is, known.len.ensures.value, known.len-2.ensures.value) in
+          λ k. finish known.args.seed! (ap (λ n. n * 2) known.len-3.ensures.value k)
+            ((way.a!-is ∙ a ∙ ap (lane_of_pairs same rows _ 0) all) k)
+            ((way.b!-is ∙ b ∙ ap (lane_of_pairs same rows _ 1) all) k)
+            ((way.c!-is ∙ c ∙ ap (lane_of_pairs same rows _ 2) all) k)
+            ((way.d!-is ∙ d ∙ ap (lane_of_pairs same rows _ 3) all) k)
+      ]
+
+-- ---- The same leaf, from the words one by one.
+
+unfoldable pub flat : {A : Type 0} → (low high : A → ℕ) → List A → List ℕ
+flat _ _ [] = []
+flat low high (x ∷ rest) = low x ∷ high x ∷ flat low high rest
+
+mod _ {A : Type 0} (low high : A → ℕ) where
+  flat_length : (rows : List A) → length (flat low high rows) ≡ length rows * 2
+  unfolding flat
+  flat_length [] = refl
+  flat_length (_ ∷ rest) = omega only (flat_length rest)
+
+  -- Row i as one number.
+  row_words : (rows : List A) (i : ℕ) → pair (word same (flat low high rows) (i * 2)) (word same (flat low high rows) (i * 2 + 1))
+      ≡ word (λ x. pair (low x) (high x)) rows i
+  unfolding flat
+  row_words [] _ = grind
+  row_words (_ ∷ _) zero = refl
+  row_words (x ∷ rest) (suc i) =
+      let words = flat low high (x ∷ rest) in
+      let two : suc i * 2 ≡ suc (suc (i * 2)) = omega in
+      let three : suc i * 2 + 1 ≡ suc (suc (i * 2 + 1)) = omega in
+      (λ k. pair (word same words (two k)) (word same words (three k))) ∙ row_words rest i
+
+  lanes_agree : (rows : List A) (first p t : ℕ) → lane same (flat low high rows) first (p * 2) t
+      ≡ lane_of_pairs (λ x. pair (low x) (high x)) rows first p t
+  unfolding lane lane_of_pairs
+  lanes_agree rows first p zero = refl
+  lanes_agree rows first p (suc t) =
+      let place : t * 8 + p * 2 ≡ (t * 4 + p) * 2 = omega in
+      let words = flat low high rows in
+      λ k. step (lanes_agree rows first p t k)
+        ((ap (λ i. pair (word same words i) (word same words (i + 1))) place ∙ row_words rows (t * 4 + p)) k)
+
+  pub leaves_agree : (seed : ℕ) (rows : List A)
+      → leaf_of_pairs (λ x. pair (low x) (high x)) seed rows ≡ leaf same seed (flat low high rows)
+  leaves_agree seed rows =
+      let long = flat_length rows in
+      let turns : (length rows + 3) / 4 ≡ (length (flat low high rows) + 7) / 8 = omega only long in
+      let one = λ (first p : ℕ). sym (lanes_agree rows first p ((length rows + 3) / 4))
+          ∙ ap (lane same (flat low high rows) first (p * 2)) turns in
+      λ k. finish seed (sym long k) (one (mix (plus seed k0)) 0 k) (one (mix (plus seed k1)) 1 k)
+        (one (mix (plus seed k2)) 2 k) (one (mix (plus seed k3)) 3 k)

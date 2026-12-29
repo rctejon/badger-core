@@ -1,6 +1,7 @@
 -- The state hash, version 1. HASH.md has it in words.
 -- Clauses see a u32 or u64 as a natural number. Every sum and product here is modulo 2^64.
 
+from Rattle.badger_ecs.types use entity-Entity
 from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
 from Rattle.core.specs.Numbers.Bits use rotate_left
 from Rattle.core.specs.Numbers.Int use unsigned
@@ -85,3 +86,22 @@ leaf bits seed words =
       (lane bits words (mix (plus seed k1)) 2 turns)
       (lane bits words (mix (plus seed k2)) 4 turns)
       (lane bits words (mix (plus seed k3)) 6 turns)
+
+-- ---- Rows of two words, taken as one number of 64 bits. proofs/Pairs.antt shows that this is `leaf` of the words.
+
+abbrev pub id_bits : entity-Entity → ℕ
+id_bits id = pair id.index id.generation
+
+unfoldable pub lane_of_pairs : {A : Type 0} → (bits : A → ℕ) → List A → (first place turns : ℕ) → ℕ
+lane_of_pairs _ _ first _ zero = first
+lane_of_pairs bits rows first place (suc t) =
+    step (lane_of_pairs bits rows first place t) (word bits rows (t * 4 + place))
+
+abbrev pub leaf_of_pairs : {A : Type 0} → (bits : A → ℕ) → (seed : ℕ) → List A → ℕ
+leaf_of_pairs bits seed rows =
+    let turns = (length rows + 3) / 4 in
+    finish seed (length rows * 2)
+      (lane_of_pairs bits rows (mix (plus seed k0)) 0 turns)
+      (lane_of_pairs bits rows (mix (plus seed k1)) 1 turns)
+      (lane_of_pairs bits rows (mix (plus seed k2)) 2 turns)
+      (lane_of_pairs bits rows (mix (plus seed k3)) 3 turns)

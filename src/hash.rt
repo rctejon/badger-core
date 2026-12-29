@@ -3,6 +3,7 @@
 //!
 //! A leaf is a block of up to 1,024 rows of one column. Above it, `start`, `child_seed` and `join` make a tree.
 
+use badger_ecs::Entity;
 use badger_math::Fx;
 
 /// Rows in a block. Only the last block of a column may have fewer.
@@ -140,3 +141,60 @@ fn raw_bits(number: Fx) -> u32
 
 leaf_of_words!(leaf_u32, u32_at, u32, specs::same, same);
 leaf_of_words!(leaf_fx, fx_at, Fx, specs::raw_bits, raw_bits);
+
+macro_rules! leaf_of_pairs {
+    ($leaf:ident, $at:ident, $Row:ty, $bits:path, $as_u64:expr) => {
+        /// The two words of row `i`, or 0 after the end.
+        #[inline]
+        fn $at(rows: &[$Row], i: usize) -> u64
+            ensures { result ≡ specs.word $bits rows.now i }
+        {
+            if i < rows.len() { $as_u64(rows[i]) } else { 0 }
+        }
+
+        /// The hash of one block of rows that have two words each, straight from the rows: a row is just what a lane takes.
+        pub fn $leaf(seed: u64, rows: &[$Row]) -> u64
+            requires { length rows.now ≤ 1024 }
+            ensures { result ≡ specs.leaf_of_pairs $bits seed rows.now }
+        {
+            let mut a = mix(seed.wrapping_add(K0));
+            let mut b = mix(seed.wrapping_add(K1));
+            let mut c = mix(seed.wrapping_add(K2));
+            let mut d = mix(seed.wrapping_add(K3));
+            let turns = rows.len() / 4;
+            for turn in 0..turns {
+                let i = turn * 4;
+                a = step(a, $as_u64(rows[i]));
+                b = step(b, $as_u64(rows[i + 1]));
+                c = step(c, $as_u64(rows[i + 2]));
+                d = step(d, $as_u64(rows[i + 3]));
+            }
+            let i = turns * 4;
+            if i < rows.len() {
+                a = step(a, $at(rows, i));
+                b = step(b, $at(rows, i + 1));
+                c = step(c, $at(rows, i + 2));
+                d = step(d, $at(rows, i + 3));
+            }
+            finish(seed, rows.len() as u64 * 2, a, b, c, d)
+        }
+    };
+}
+
+/// The index is the first word, and the generation the second.
+#[inline]
+fn id_bits(id: Entity) -> u64
+    ensures { result ≡ specs.id_bits id }
+{
+    pair(id.index, id.generation)
+}
+
+#[inline]
+fn whole(word: u64) -> u64
+    ensures { result ≡ word }
+{
+    word
+}
+
+leaf_of_pairs!(leaf_ids, id_at, Entity, specs::id_bits, id_bits);
+leaf_of_pairs!(leaf_u64, u64_at, u64, specs::same, whole);

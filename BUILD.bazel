@@ -3,5 +3,9 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "badger_core",
     visibility = ["//visibility:public"],
-    deps = ["//badger_math"],
+    deps = [
+        "//badger_ecs:badger_ecs",
+        "//badger_math:badger_math",
+        "@rattle//library/alloc",
+    ],
 )

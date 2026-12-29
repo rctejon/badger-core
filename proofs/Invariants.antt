@@ -1,9 +1,13 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ
-from Rattle.badger_core.crate.given use hash-leaf_fx-given, hash-leaf_u32-given, hash-node-given
-from Rattle.badger_core.specs.Hash use join, k0, k1, k2, k3, lane, mix, node, plus, raw_bits, same
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.badger_core.crate.given use hash-leaf_fx-given, hash-leaf_ids-given, hash-leaf_u32-given, hash-leaf_u64-given, hash-node-given,
+    badger_ecs-sparse-Rare-is_parametric-goal, tree-compare_tables-given, tree-filled_from-given, tree-first_block-given, tree-gather-given,
+    tree-impl-Column-update-given, tree-impl-Tree-all_rare-given, tree-impl-Tree-open-given, tree-without_zeros-given
+from Rattle.badger_core.specs.Hash use id_bits, join, k0, k1, k2, k3, lane, lane_of_pairs, mix, node, plus, raw_bits, same
+from Rattle.badger_core.specs.Tree use rows_len
+from native.List use get_elem?, length, length-map
 from std.List use List, foldl
 from std.Path use ◌≡◌
 
@@ -27,4 +31,74 @@ hash-leaf_fx = record {
 abbrev pub hash-node {𝓁} : hash-node-given {𝓁, _}
 hash-node = record {
   loop-child = λ now. foldl join now.hash now.child-iterator ≡ node now.seed now.children.now;
+}
+
+abbrev PairLanes : {A : Type 0} → (bits : A → ℕ) → List A → (seed turn a b c d : ℕ) → Type 0
+PairLanes bits rows seed turn a b c d =
+    (a ≡ lane_of_pairs bits rows (mix (plus seed k0)) 0 turn) × (b ≡ lane_of_pairs bits rows (mix (plus seed k1)) 1 turn)
+    × (c ≡ lane_of_pairs bits rows (mix (plus seed k2)) 2 turn) × (d ≡ lane_of_pairs bits rows (mix (plus seed k3)) 3 turn)
+
+abbrev pub hash-leaf_ids {𝓁} : hash-leaf_ids-given {𝓁, _}
+hash-leaf_ids = record {
+  loop-turn! = λ now. PairLanes id_bits now.rows!.now now.seed! now.turn! now.a! now.b! now.c! now.d!;
+}
+
+abbrev pub hash-leaf_u64 {𝓁} : hash-leaf_u64-given {𝓁, _}
+hash-leaf_u64 = record {
+  loop-turn! = λ now. PairLanes same now.rows!.now now.seed! now.turn! now.a! now.b! now.c! now.d!;
+}
+
+-- ---- `tree.rt`: its loops end.
+
+pub badger_ecs-sparse-Rare-is_parametric {𝓁} : badger_ecs-sparse-Rare-is_parametric-goal {𝓁}
+badger_ecs-sparse-Rare-is_parametric = grind length-map
+
+abbrev pub tree-impl-Column-update {𝓁} : tree-impl-Column-update-given {𝓁, _}
+tree-impl-Column-update = record {
+  loop-from = λ now. (now.b ≤ now.from) × (now.from ≤ now.len) × (now.len ≡ rows_len now.args.rows);
+  loop-from-measure = λ now. now.len - now.from;
+}
+
+abbrev pub tree-impl-Tree-open {𝓁} : tree-impl-Tree-open-given {𝓁, _}
+tree-impl-Tree-open = record {
+  loop-t = λ _. ⊤;
+  loop-t-2 = λ _. ⊤;
+  loop-at = λ now. now.at ≤ length now.self.old.by_mask;
+  loop-at-measure = λ now. length now.self.by_mask - now.at;
+}
+
+abbrev pub tree-without_zeros {𝓁} : tree-without_zeros-given {𝓁, _}
+tree-without_zeros = record {
+  loop-end = λ now. now.end ≤ length now.words.now;
+  loop-end-measure = λ now. now.end;
+}
+
+-- The blocks before n are the same.
+abbrev pub tree-first_block {𝓁} : tree-first_block-given {𝓁, _}
+tree-first_block = record {
+  loop-n = λ now. (k : ℕ) → k < now.n → get_elem? now.a.now.blocks k ≡ get_elem? now.b.now.blocks k;
+  loop-n-measure = λ now. length now.a.blocks - now.n;
+}
+
+abbrev pub tree-filled_from {𝓁} : tree-filled_from-given {𝓁, _}
+tree-filled_from = record {
+  loop-n = λ now. now.args.n ≤ now.n;
+  loop-n-measure = λ now. length now.tree.by_mask - now.n;
+}
+
+abbrev pub tree-compare_tables {𝓁} : tree-compare_tables-given {𝓁, _}
+tree-compare_tables = record {
+  loop-i = λ _. ⊤;
+  loop-i-measure = λ now. length now.a.by_mask - now.i;
+}
+
+abbrev pub tree-gather {𝓁} : tree-gather-given {𝓁, _}
+tree-gather = record { loop-n = λ now. (0 < now.width) × (now.width ≤ 4); }
+
+abbrev pub tree-impl-Tree-all_rare {𝓁} : tree-impl-Tree-all_rare-given {𝓁, _}
+tree-impl-Tree-all_rare = record {
+  loop-kinds = λ _. ⊤;
+  loop-kinds-measure = λ now. 65536 * 65536 - now.kinds;
+  loop-_r = λ _. ⊤;
+  loop-r = λ _. ⊤;
 }

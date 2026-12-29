@@ -2,10 +2,12 @@
 # Guest: check the source rules, then compile the crate and check its proofs. Usage: tools/check.sh [CRATE_DIR]
 # It builds the crate as a package of Rattle's own workspace, so the checked `core` there is reused
 # (3.4 GB and many minutes otherwise). The toolchain's tree isn't changed: the crate comes from a copy.
-# badger-math comes from MATH_DIR, or else the folder badger-math beside this one, or /badger/badger-math.
+# badger-math comes from MATH_DIR, or else the folder badger-math beside this one, or /badger/badger-math. badger-ecs
+# comes from ECS_DIR in the same way.
 set -uo pipefail
 crate=$(cd "${1:-$(dirname "$0")/..}" && pwd) || exit 2; rattle=${RATTLE_DIR:-/opt/badger/rattle/rattle}
 math=${MATH_DIR:-$crate/../badger-math}; [ -d "$math/src" ] || math=/badger/badger-math
+ecs=${ECS_DIR:-$crate/../badger-ecs}; [ -d "$ecs/src" ] || ecs=/badger/badger-ecs
 # No way around the proofs, not even in a comment, and no float types. A decimal such as 0.5 may stand only in a line
 # that is all comment.
 words='unsafe|unconfined|unproved|axioms|proved *= *False|\bf(32|64)\b'
@@ -30,5 +32,5 @@ overlay=$(mktemp -d); trap 'rm -rf "$overlay"' EXIT
 copy() {  # CRATE_DIR NAME
   mkdir "$overlay/$2" && cp -r "$1"/{BUILD.bazel,src,specs,proofs} "$overlay/$2" && { [ ! -d "$1/lemmas" ] || cp -r "$1/lemmas" "$overlay/$2"; }
 }
-copy "$math" badger_math && copy "$crate" badger_core || exit 2
+copy "$math" badger_math && copy "$ecs" badger_ecs && copy "$crate" badger_core || exit 2
 cd "$rattle" && bazel build --package_path="%workspace%:$overlay" --symlink_prefix=/ --noshow_progress //badger_core:badger_core

@@ -1,0 +1,10 @@
+from Prim.Native.Nat use ℕ
+from Rattle.badger_core.types use tree-Rows
+from native.List use length
+
+-- How many elements the hash reads.
+abbrev pub rows_len : tree-Rows → ℕ
+rows_len (tree-Rows.Fx all) = length all.now
+rows_len (tree-Rows.U32 all) = length all.now
+rows_len (tree-Rows.Ids all) = length all.now
+rows_len (tree-Rows.U64 all) = length all.now

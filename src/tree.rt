@@ -1,0 +1,584 @@
+//! The state hash of a whole `State`, as a tree: parts, tables, columns, and blocks of 1,024 rows. badger-ecs's
+//! `reference/STATE.md` defines it. Two trees also tell where two states differ.
+//!
+//! A tree keeps the hash of every block. A block whose stamp hasn't changed isn't read again.
+
+use alloc::vec::Vec;
+
+use badger_ecs::sparse::Rare;
+use badger_ecs::{Cells, Entity, Life, State, Table, Value, Words};
+use badger_math::Fx;
+
+use crate::hash::{BLOCK_ROWS, child_seed, join, leaf_fx, leaf_ids, leaf_u32, leaf_u64, node, start};
+
+/// The seed of the root.
+pub const ROOT: u64 = 1;
+/// The number of a table's ids among its columns. Components have the numbers 0 to 63.
+pub const IDS: u32 = 64;
+
+/// The first thing that differs between two states. A block has 1,024 rows, and `block` counts them from 0. If one
+/// column only goes on where the other ends, `block` is the first one that just one of them has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Difference {
+    /// Slots: their generations are column 0, and whether they are free, alive or retired is column 1.
+    Slots { column: u32, block: u32 },
+    /// Only one of the states has entities with exactly these components.
+    Table { mask: u64 },
+    /// `component` is `IDS` for the entities themselves.
+    Cells { mask: u64, component: u32, block: u32 },
+    /// A block of tags has 65,536 slots.
+    Tag { tag: u32, block: u32 },
+    /// Column 0 has the slots, and column 1 the values.
+    Rare { kind: u32, column: u32, block: u32 },
+    Links { block: u32 },
+    Pairs { block: u32 },
+    /// The states have other numbers of tags or kinds of rare data, so they aren't of the same game.
+    Game,
+}
+
+/// The rows of a column, as the hash reads them.
+#[derive(Clone, Copy)]
+enum Rows<'a> {
+    Fx(&'a [Fx]),
+    U32(&'a [u32]),
+    Ids(&'a [Entity]),
+    U64(&'a [u64]),
+}
+
+impl Rows<'_> {
+    fn len(&self) -> usize
+        ensures { result ≡ specs.rows_len self.now }
+    {
+        match self {
+            Rows::Fx(all) => all.len(),
+            Rows::U32(all) => all.len(),
+            Rows::Ids(all) => all.len(),
+            Rows::U64(all) => all.len(),
+        }
+    }
+
+    /// The hash of a block.
+    fn leaf(&self, seed: u64, from: usize, to: usize) -> u64
+        requires { (from ≤ to) × (to ≤ specs.rows_len self.now) × (to ≤ from + 4096) }
+    {
+        match self {
+            Rows::Fx(all) => leaf_fx(seed, &all[from..to]),
+            Rows::U32(all) => leaf_u32(seed, &all[from..to]),
+            Rows::Ids(all) => if to - from <= BLOCK_ROWS { leaf_ids(seed, &all[from..to]) } else { 0 },
+            Rows::U64(all) => if to - from <= BLOCK_ROWS { leaf_u64(seed, &all[from..to]) } else { 0 },
+        }
+    }
+}
+
+/// A column of the tree.
+#[derive(Drop)]
+struct Column {
+    /// The hash of each block, and the stamp that the block had then.
+    blocks: Vec<u64>,
+    stamps: Vec<u64>,
+    hash: u64,
+}
+
+impl Column {
+    fn new() -> Column {
+        Column { blocks: Vec::new(), stamps: Vec::new(), hash: 0 }
+    }
+
+    /// Hashes the blocks that may have changed. `size` is how many elements a block has. Without a stamp, a block is
+    /// always read. So is one that was written in the tick `seen` of the last update or later: it may have been written
+    /// again after it.
+    fn update(&mut self, rows: Rows<'_>, size: usize, stamps: &[u64], seed: u64, seen: u64)
+        requires { (0 < size) × (size ≤ 4096) }
+    {
+        let len = rows.len();
+        let mut from = 0;
+        let mut b = 0;
+        while from < len {
+            let to = if len - from > size { from + size } else { len };
+            let stamp = if b < stamps.len() { stamps[b] } else { u64::MAX };
+            let known = b < self.blocks.len() && b < self.stamps.len();
+            if !(known && self.stamps[b] == stamp && stamp < seen) {
+                let hash = rows.leaf(child_seed(seed, b as u64), from, to);
+                if known {
+                    self.blocks[b] = hash;
+                    self.stamps[b] = stamp;
+                } else {
+                    self.blocks.truncate(b);
+                    self.stamps.truncate(b);
+                    self.blocks.push(hash);
+                    self.stamps.push(stamp);
+                }
+            }
+            from = to;
+            b += 1;
+        }
+        self.blocks.truncate(b);
+        self.stamps.truncate(b);
+        self.hash = node(seed, &self.blocks);
+    }
+}
+
+/// A table of the tree. `columns` has one for the ids, and then one for each component.
+#[derive(Drop)]
+struct Branch {
+    mask: u64,
+    rows: usize,
+    components: Vec<u32>,
+    columns: Vec<Column>,
+    hash: u64,
+}
+
+impl Branch {
+    fn new(mask: u64) -> Branch {
+        let mut components = Vec::new();
+        let mut columns = Vec::new();
+        components.push(IDS);
+        columns.push(Column::new());
+        for c in 0..64u32 {
+            if badger_ecs::has(mask, c) {
+                components.push(c);
+                columns.push(Column::new());
+            }
+        }
+        Branch { mask, rows: 0, components, columns, hash: 0 }
+    }
+
+    fn update(&mut self, table: &Table, seed: u64, seen: u64) {
+        self.rows = table.len();
+        let mut hash = start(seed, self.columns.len() as u64);
+        for i in 0..self.components.len() {
+            if i < self.columns.len() {
+                let c = self.components[i];
+                let seed = child_seed(seed, c as u64);
+                let column = &mut self.columns[i];
+                if c == IDS {
+                    column.update(Rows::Ids(table.ids()), BLOCK_ROWS, table.id_stamps(), seed, seen);
+                } else if let (Some(cells), Some(words), Some(stamps)) = (table.read(c), table.words(c), table.stamps(c)) {
+                    let size = width(cells) * BLOCK_ROWS;
+                    let rows = match words {
+                        Words::Fx(all) => Rows::Fx(all),
+                        Words::U32(all) => Rows::U32(all),
+                        Words::Link(all) => Rows::Ids(all),
+                    };
+                    column.update(rows, size, stamps, seed, seen);
+                }
+                hash = join(hash, column.hash);
+            }
+        }
+        self.hash = hash;
+    }
+}
+
+/// Elements of `words` for each row.
+fn width(cells: Cells<'_>) -> usize
+    ensures { (0 < result) × (result ≤ 4) }
+{
+    match cells {
+        Cells::Vec3(_) => 3,
+        Cells::Vec4(_) => 4,
+        _ => 1,
+    }
+}
+
+/// Memory for the rows that aren't stored as the hash wants them.
+#[derive(Drop)]
+struct Buffers {
+    one: Vec<u32>,
+    two: Vec<u32>,
+    pairs: Vec<u64>,
+}
+
+/// The hashes of one state. Use a tree for one state only, and give `update` a tick that never goes down.
+#[derive(Drop)]
+pub struct Tree {
+    generations: Column,
+    lives: Column,
+    /// One for each table of the state, in the state's order.
+    tables: Vec<Branch>,
+    /// Their numbers by rising mask.
+    by_mask: Vec<u32>,
+    tags: Vec<Column>,
+    rare: Vec<(Column, Column)>,
+    links: Column,
+    pairs: Column,
+    /// The hash of the whole state.
+    root: u64,
+    /// The tick of the last update.
+    seen: u64,
+    buffers: Buffers,
+}
+
+impl Tree {
+    /// A tree of no state yet.
+    pub fn new() -> Tree {
+        Tree {
+            generations: Column::new(),
+            lives: Column::new(),
+            tables: Vec::new(),
+            by_mask: Vec::new(),
+            tags: Vec::new(),
+            rare: Vec::new(),
+            links: Column::new(),
+            pairs: Column::new(),
+            root: 0,
+            seen: 0,
+            buffers: Buffers { one: Vec::new(), two: Vec::new(), pairs: Vec::new() },
+        }
+    }
+
+    /// The hash that the last `update` found.
+    pub fn root(&self) -> u64
+        ensures { result ≡ self.now.root }
+    {
+        self.root
+    }
+
+    /// The hash of the state now. `tick` is that of its last commit or write. A tree that has seen the state before reads
+    /// only what was written since, and gets the same hash as a new tree.
+    pub fn update(&mut self, state: &State, tick: u64) -> u64
+        ensures { result ≡ self.new.root }
+    {
+        let parts = [
+            self.slots(state, child_seed(ROOT, 0)),
+            self.all_tables(state, child_seed(ROOT, 1)),
+            self.all_tags(state, child_seed(ROOT, 2)),
+            self.all_rare(state, child_seed(ROOT, 3)),
+            self.all_links(state, child_seed(ROOT, 4)),
+            self.all_pairs(state, child_seed(ROOT, 5)),
+        ];
+        self.seen = tick;
+        self.root = node(ROOT, &parts);
+        self.root
+    }
+
+    fn slots(&mut self, state: &State, seed: u64) -> u64 {
+        let world = state.world();
+        self.buffers.one.clear();
+        self.buffers.two.clear();
+        for i in 0..world.slot_count() {
+            if let Some(slot) = world.slot(i) {
+                self.buffers.one.push(slot.generation);
+                self.buffers.two.push(match slot.life {
+                    Life::Free => 0,
+                    Life::Live => 1,
+                    Life::Retired => 2,
+                });
+            }
+        }
+        self.generations.update(Rows::U32(&self.buffers.one), BLOCK_ROWS, &[], child_seed(seed, 0), 0);
+        self.lives.update(Rows::U32(&self.buffers.two), BLOCK_ROWS, &[], child_seed(seed, 1), 0);
+        node(seed, &[self.generations.hash, self.lives.hash])
+    }
+
+    fn all_tables(&mut self, state: &State, seed: u64) -> u64 {
+        let tables = state.world().tables();
+        self.open(tables);
+        let mut filled = 0u64;
+        for t in 0..tables.len() {
+            if t < self.tables.len() {
+                let branch = &mut self.tables[t];
+                branch.update(&tables[t], child_seed(seed, branch.mask), self.seen);
+                if branch.rows > 0 {
+                    filled = filled.wrapping_add(1);
+                }
+            }
+        }
+        let mut hash = start(seed, filled);
+        for n in 0..self.by_mask.len() {
+            let t = self.by_mask[n] as usize;
+            if t < self.tables.len() && self.tables[t].rows > 0 {
+                hash = join(hash, self.tables[t].hash);
+            }
+        }
+        hash
+    }
+
+    /// Makes a branch for each table that is new. Tables are never taken away and never change their mask, so a tree that
+    /// doesn't fit has seen another state: then it starts anew.
+    fn open(&mut self, tables: &[Table]) {
+        let mut fits = self.tables.len() <= tables.len();
+        for t in 0..tables.len() {
+            if t < self.tables.len() && self.tables[t].mask != tables[t].mask() {
+                fits = false;
+            }
+        }
+        if !fits {
+            self.tables.clear();
+            self.by_mask.clear();
+        }
+        for t in self.tables.len()..tables.len() {
+            let mask = tables[t].mask();
+            let mut at = 0;
+            while at < self.by_mask.len() {
+                let other = self.by_mask[at] as usize;
+                if other < self.tables.len() && self.tables[other].mask > mask {
+                    break;
+                }
+                at += 1;
+            }
+            self.by_mask.insert(at, short(t));
+            self.tables.push(Branch::new(mask));
+        }
+    }
+
+    fn all_tags(&mut self, state: &State, seed: u64) -> u64 {
+        let tags = state.tags();
+        self.tags.truncate(tags.count());
+        for _k in self.tags.len()..tags.count() {
+            self.tags.push(Column::new());
+        }
+        let mut hash = start(seed, self.tags.len() as u64);
+        for k in 0..self.tags.len() {
+            let words = without_zeros(tags.words(short(k)));
+            if k < self.tags.len() {
+                self.tags[k].update(Rows::U64(words), BLOCK_ROWS, &[], child_seed(seed, k as u64), 0);
+                hash = join(hash, self.tags[k].hash);
+            }
+        }
+        hash
+    }
+
+    fn all_rare(&mut self, state: &State, seed: u64) -> u64 {
+        let mut kinds = 0;
+        while kinds < u32::MAX && state.rare(kinds).is_some() {
+            kinds += 1;
+        }
+        let kinds = kinds as usize;
+        self.rare.truncate(kinds);
+        for _r in self.rare.len()..kinds {
+            self.rare.push((Column::new(), Column::new()));
+        }
+        let mut hash = start(seed, self.rare.len() as u64);
+        for r in 0..self.rare.len() {
+            if let Some(data) = state.rare(short(r)) {
+                let seed = child_seed(seed, r as u64);
+                data.order(&mut self.buffers.one);
+                let width = gather(&mut self.buffers.two, data, &self.buffers.one);
+                if r < self.rare.len() {
+                    let (slots, values) = &mut self.rare[r];
+                    slots.update(Rows::U32(&self.buffers.one), BLOCK_ROWS, &[], child_seed(seed, 0), 0);
+                    values.update(Rows::U32(&self.buffers.two), width * BLOCK_ROWS, &[], child_seed(seed, 1), 0);
+                    hash = join(hash, node(seed, &[slots.hash, values.hash]));
+                }
+            }
+        }
+        hash
+    }
+
+    fn all_links(&mut self, state: &State, seed: u64) -> u64 {
+        self.buffers.pairs.clear();
+        if state.parent().is_some() {
+            let links = state.links();
+            for child in 0..state.world().slot_count() {
+                if let Some(target) = links.target_of(child) {
+                    self.buffers.pairs.push(child as u64 | (target as u64) << 32);
+                }
+            }
+        }
+        self.links.update(Rows::U64(&self.buffers.pairs), BLOCK_ROWS, &[], child_seed(seed, 0), 0);
+        node(seed, &[self.links.hash])
+    }
+
+    fn all_pairs(&mut self, state: &State, seed: u64) -> u64 {
+        self.buffers.pairs.clear();
+        let keys = state.pairs().keys();
+        for n in 0..keys.len() {
+            // A key has the first slot in its upper half. The first word of a row is the lower one.
+            self.buffers.pairs.push(keys[n].rotate_left(32));
+        }
+        self.pairs.update(Rows::U64(&self.buffers.pairs), BLOCK_ROWS, &[], child_seed(seed, 0), 0);
+        node(seed, &[self.pairs.hash])
+    }
+}
+
+/// The number as a u32. There are never so many tags, tables or blocks that it doesn't fit.
+#[inline]
+fn short(n: usize) -> u32
+    ensures fits { n < 2 ^ 32 → result ≡ n }
+    ensures most { 2 ^ 32 ≤ n → result ≡ 2 ^ 32 - 1 }
+{
+    if n <= u32::MAX as usize { n as u32 } else { u32::MAX }
+}
+
+/// The words up to the last one that isn't zero.
+fn without_zeros(words: &[u64]) -> &[u64] {
+    let mut end = words.len();
+    while end > 0 && words[end - 1] == 0 {
+        end -= 1;
+    }
+    &words[..end]
+}
+
+/// The words of the values of these slots, one value after the other, and how many words a value has.
+fn gather(words: &mut Vec<u32>, data: &Rare<Value>, slots: &[u32]) -> usize
+    ensures { (0 < result) × (result ≤ 4) }
+{
+    words.clear();
+    let mut width = 1;
+    for n in 0..slots.len() {
+        if let Some(value) = data.get(slots[n]) {
+            width = push_value(words, value);
+        }
+    }
+    width
+}
+
+/// Adds the words of a value, and tells how many they are.
+fn push_value(words: &mut Vec<u32>, value: Value) -> usize
+    ensures { (0 < result) × (result ≤ 4) }
+{
+    match value {
+        Value::Fx(x) => {
+            words.push(x.raw().cast_unsigned());
+            1
+        }
+        Value::Vec3(v) => {
+            for i in 0..3usize {
+                words.push(v[i].raw().cast_unsigned());
+            }
+            3
+        }
+        Value::Vec4(v) => {
+            for i in 0..4usize {
+                words.push(v[i].raw().cast_unsigned());
+            }
+            4
+        }
+        Value::U32(x) => {
+            words.push(x);
+            1
+        }
+        Value::Link(id) => {
+            words.push(id.index);
+            words.push(id.generation);
+            2
+        }
+    }
+}
+
+/// The first block in which two columns differ, or `None` if they have the same hash.
+fn first_block(a: &Column, b: &Column) -> Option<u32>
+    ensures none { (result ≡ None) ↔ (a.now.hash ≡ b.now.hash) }
+    ensures first {
+        (n : _) → result ≡ Some n → n < 2 ^ 32 - 1
+        → ((k : _) → k < n → specs.get_elem? a.now.blocks k ≡ specs.get_elem? b.now.blocks k)
+          × ((length a.now.blocks ≤ n) ⊎ (length b.now.blocks ≤ n)
+             ⊎ (specs.get_elem? a.now.blocks n ≢ specs.get_elem? b.now.blocks n))
+    }
+{
+    if a.hash == b.hash {
+        return None;
+    }
+    let mut n = 0;
+    while n < a.blocks.len() && n < b.blocks.len() && a.blocks[n] == b.blocks[n] {
+        n += 1;
+    }
+    Some(short(n))
+}
+
+/// The first difference between the states that these trees were made of, in the order of the tree: slots, tables by mask,
+/// tags, rare data, links, pairs. `None` if they have the same hash.
+pub fn compare(a: &Tree, b: &Tree) -> Option<Difference> {
+    if a.root == b.root {
+        return None;
+    }
+    if let Some(block) = first_block(&a.generations, &b.generations) {
+        return Some(Difference::Slots { column: 0, block });
+    }
+    if let Some(block) = first_block(&a.lives, &b.lives) {
+        return Some(Difference::Slots { column: 1, block });
+    }
+    let tables = compare_tables(a, b);
+    if tables.is_some() {
+        return tables;
+    }
+    if a.tags.len() != b.tags.len() || a.rare.len() != b.rare.len() {
+        return Some(Difference::Game);
+    }
+    for k in 0..a.tags.len() {
+        if let Some(block) = first_block(&a.tags[k], &b.tags[k]) {
+            return Some(Difference::Tag { tag: short(k), block });
+        }
+    }
+    for r in 0..a.rare.len() {
+        if let Some(block) = first_block(&a.rare[r].0, &b.rare[r].0) {
+            return Some(Difference::Rare { kind: short(r), column: 0, block });
+        }
+        if let Some(block) = first_block(&a.rare[r].1, &b.rare[r].1) {
+            return Some(Difference::Rare { kind: short(r), column: 1, block });
+        }
+    }
+    if let Some(block) = first_block(&a.links, &b.links) {
+        return Some(Difference::Links { block });
+    }
+    if let Some(block) = first_block(&a.pairs, &b.pairs) {
+        return Some(Difference::Pairs { block });
+    }
+    Some(Difference::Game)
+}
+
+/// The next table that has rows, from place `n` of the order by mask on.
+fn filled_from(tree: &Tree, n: usize) -> usize
+    ensures { n ≤ result }
+{
+    let mut n = n;
+    while n < tree.by_mask.len() {
+        let t = tree.by_mask[n] as usize;
+        if t < tree.tables.len() && tree.tables[t].rows > 0 {
+            return n;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// The table at place `n` of the order by mask.
+fn branch(tree: &Tree, n: usize) -> Option<&Branch>
+    ensures { (x : _) → result ≡ Some x → n < length tree.now.by_mask }
+{
+    if n < tree.by_mask.len() {
+        let t = tree.by_mask[n] as usize;
+        if t < tree.tables.len() { Some(&tree.tables[t]) } else { None }
+    } else {
+        None
+    }
+}
+
+fn compare_tables(a: &Tree, b: &Tree) -> Option<Difference> {
+    let mut i = filled_from(a, 0);
+    let mut j = filled_from(b, 0);
+    while i < a.by_mask.len() || j < b.by_mask.len() {
+        match (branch(a, i), branch(b, j)) {
+            (None, None) => return None,
+            (Some(x), None) => return Some(Difference::Table { mask: x.mask }),
+            (None, Some(y)) => return Some(Difference::Table { mask: y.mask }),
+            (Some(x), Some(y)) => {
+                if x.mask != y.mask {
+                    return Some(Difference::Table { mask: if x.mask < y.mask { x.mask } else { y.mask } });
+                }
+                let found = compare_branches(x, y);
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        // Both have a table here, so neither list is at its end.
+        i = filled_from(a, i + 1);
+        j = filled_from(b, j + 1);
+    }
+    None
+}
+
+fn compare_branches(a: &Branch, b: &Branch) -> Option<Difference> {
+    if a.hash == b.hash {
+        return None;
+    }
+    for i in 0..a.columns.len() {
+        if i < b.columns.len() && i < a.components.len() {
+            if let Some(block) = first_block(&a.columns[i], &b.columns[i]) {
+                return Some(Difference::Cells { mask: a.mask, component: a.components[i], block });
+            }
+        }
+    }
+    None
+}

@@ -8,9 +8,12 @@
 set -uo pipefail
 crate=$(cd "${1:-$(dirname "$0")/..}" && pwd) || exit 2; rattle=${RATTLE_DIR:-/opt/badger/rattle/rattle}
 math=${MATH_DIR:-$crate/../badger-math}; [ -d "$math/src" ] || math=/badger/badger-math
+ecs=${ECS_DIR:-$crate/../badger-ecs}; [ -d "$ecs/src" ] || ecs=/badger/badger-ecs
 overlay=$(mktemp -d); trap 'rm -rf "$overlay"' EXIT
-mkdir "$overlay/badger_math" && cp -r "$math"/{BUILD.bazel,src,specs,proofs} "$overlay/badger_math" || exit 2
-[ ! -d "$math/lemmas" ] || cp -r "$math/lemmas" "$overlay/badger_math" || exit 2
+copy() {  # CRATE_DIR NAME
+  mkdir "$overlay/$2" && cp -r "$1"/{BUILD.bazel,src,specs,proofs} "$overlay/$2" && { [ ! -d "$1/lemmas" ] || cp -r "$1/lemmas" "$overlay/$2"; }
+}
+copy "$math" badger_math && copy "$ecs" badger_ecs || exit 2
 
 cat > "$overlay/controls.py" <<'P'
 """controls.py edit CRATE OVERLAY : writes the broken copies and prints their targets.

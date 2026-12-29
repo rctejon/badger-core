@@ -3,7 +3,10 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Hash use inside, lane_first, mix_is, outside, step_is
+from Pairs use pairs_first
 
 pub mod Hash
+pub mod Pairs
+pub mod Tree
 
-pub ruleset default_tactic = (auto, inside, outside, lane_first, mix_is, step_is)
+pub ruleset default_tactic = (auto, inside, outside, lane_first, pairs_first, mix_is, step_is)

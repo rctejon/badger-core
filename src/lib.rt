@@ -1,7 +1,9 @@
-//! The simulation heart of Badger Engine. `hash` is the state hash that `HASH.md` defines, `clock` the fixed tick.
+//! The simulation heart of Badger Engine. `hash` is the state hash that `HASH.md` defines, `clock` the fixed tick,
+//! and `tree` the hash of a whole state.
 
 #![targets("x86_64-linux")]
 #![total]
 
 pub mod clock;
 pub mod hash;
+pub mod tree;
