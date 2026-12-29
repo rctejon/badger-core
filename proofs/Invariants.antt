@@ -1,14 +1,17 @@
 from RattleGenerated.Prelude use ThisTarget, ⊤
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.badger_core.crate.given use hash-leaf_fx-given, hash-leaf_ids-given, hash-leaf_u32-given, hash-leaf_u64-given, hash-node-given,
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.badger_core.crate.given use hash-leaf_fx-given, hash-leaf_ids-given, hash-leaf_u32-given, hash-leaf_u64-given, hash-node-given, step-allowed-given,
+    step-impl-Sim-G-begin-given, step-impl-Sim-G-step-given, step-impl-Sim-G-step_in-given, step-impl-Access-independent-given,
     badger_ecs-sparse-Rare-is_parametric-goal, tree-compare_tables-given, tree-filled_from-given, tree-first_block-given, tree-gather-given,
     tree-impl-Column-update-given, tree-impl-Tree-all_rare-given, tree-impl-Tree-open-given, tree-without_zeros-given
 from Rattle.badger_core.specs.Hash use id_bits, join, k0, k1, k2, k3, lane, lane_of_pairs, mix, node, plus, raw_bits, same
+from Rattle.badger_core.specs.Step use Clash, InOrder, Ordered
 from Rattle.badger_core.specs.Tree use rows_len
 from native.List use get_elem?, length, length-map
 from std.List use List, foldl
+from std.Option use some
 from std.Path use ◌≡◌
 
 -- Every lane is where the spec has it after the same turns.
@@ -101,4 +104,34 @@ tree-impl-Tree-all_rare = record {
   loop-kinds-measure = λ now. 65536 * 65536 - now.kinds;
   loop-_r = λ _. ⊤;
   loop-r = λ _. ⊤;
+}
+
+-- ---- `step.rt`
+
+abbrev pub step-impl-Access-independent {𝓁} : step-impl-Access-independent-given {𝓁, _}
+step-impl-Access-independent = record {
+  loop-c = λ now. (k : ℕ) → k < now.c → ¬ (Clash now.self now.other k);
+}
+
+-- The systems up to j are in order, and up to i with system j.
+abbrev pub step-allowed {𝓁} : step-allowed-given {𝓁, _}
+step-allowed = record {
+  loop-j = λ now. Ordered now.order.now now.systems.now now.j;
+  loop-i = λ now. (h x : ℕ) → h < now.i → get_elem? now.order.now h ≡ some x → InOrder now.systems.now x now.later;
+}
+
+abbrev pub step-impl-Sim-G-begin {𝓁} : (generics : _) → step-impl-Sim-G-begin-given {𝓁, _} generics
+step-impl-Sim-G-begin _ = record {
+  loop-q = λ now. (length now.self.old.queries ≡ length now.args.self.old.queries)
+      × (now.args.self.old.tick < 2 ^ 64 - 1 → now.self.old.tick ≡ now.args.self.old.tick + 1);
+}
+
+abbrev pub step-impl-Sim-G-step {𝓁} : (generics : _) → step-impl-Sim-G-step-given {𝓁, _} generics
+step-impl-Sim-G-step _ = record {
+  loop-system = λ now. now.args.self.old.tick < 2 ^ 64 - 1 → now.self.old.tick ≡ now.args.self.old.tick + 1;
+}
+
+abbrev pub step-impl-Sim-G-step_in {𝓁} : (generics : _) → step-impl-Sim-G-step_in-given {𝓁, _} generics
+step-impl-Sim-G-step_in _ = record {
+  loop-n = λ now. now.args.self.old.tick < 2 ^ 64 - 1 → now.self.old.tick ≡ now.args.self.old.tick + 1;
 }

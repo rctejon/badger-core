@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ℕ, length
+from Prim.Native.Nat use ◌<◌
+from Rattle.badger_core.types use step-Access
+from Rattle.badger_ecs.specs.Tables use has, under
+from native.List use get_elem?
+from std.Bool use Bool, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- Whether a mask has component c.
+abbrev pub bit : (mask c : ℕ) → Bool
+bit mask c = under c && has mask c
+
+abbrev pub may_read : step-Access → (c : ℕ) → Bool
+may_read access c = bit access.reads c || bit access.writes c
+
+-- One of the systems writes component c, and the other reads or writes it.
+abbrev pub Clash : (a b : step-Access) → (c : ℕ) → Type 0
+Clash a b c = ((bit a.writes c ≡ true) × (may_read b c ≡ true)) ⊎ ((bit b.writes c ≡ true) × (may_read a c ≡ true))
+
+-- System x may run before system y: they are two, and if y is first in the list, neither writes what the other uses.
+abbrev pub InOrder : (systems : List step-Access) → (x y : ℕ) → Type 0
+InOrder systems x y = (x < length systems) × (x ≢ y)
+    × ((a b : step-Access) → y < x → get_elem? systems x ≡ some a → get_elem? systems y ≡ some b → (c : ℕ) → ¬ (Clash b a c))
+
+-- The first n of the order name systems, all different, and each may run after those before it.
+abbrev pub Ordered : (order : List ℕ) → (systems : List step-Access) → (n : ℕ) → Type 0
+Ordered order systems n = (j y : ℕ) → j < n → get_elem? order j ≡ some y
+    → (y < length systems) × ((i x : ℕ) → i < j → get_elem? order i ≡ some x → InOrder systems x y)
+
+-- Each system once, and in an order that no one can tell from that of the list.
+abbrev pub Allowed : (order : List ℕ) → (systems : List step-Access) → Type 0
+Allowed order systems = (length order ≡ length systems) × Ordered order systems (length order)

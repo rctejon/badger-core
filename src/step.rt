@@ -1,0 +1,331 @@
+//! One tick of a game: every system once, then the commit, and the state's hash when asked for.
+//!
+//! A system says which components it reads and which it writes, and its `View` holds it to that. Two systems that are
+//! `independent` may run in either order. Each has its own queue, and a queue keeps its place in the merge whatever the
+//! order was, so the state after the tick is the same.
+
+use alloc::vec::Vec;
+
+use badger_ecs::{Cells, CellsMut, Entity, Query, Queue, Report, State, Value, has};
+use badger_ecs::links::Links;
+use badger_ecs::pairs::Pairs;
+use badger_ecs::sparse::Rare;
+use badger_ecs::tags::Tags;
+
+use crate::tree::Tree;
+
+/// The components that a system may use in place. Bit c of a mask is component c. What it writes it may read too.
+///
+/// Commands need no entry: they only take effect after all systems. Nor do tags, rare data, links and pairs, since only
+/// commands change them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub reads: u64,
+    pub writes: u64,
+}
+
+impl Access {
+    /// Whether two systems can't notice which of them ran first: neither writes what the other reads or writes.
+    pub fn independent(self, other: Access) -> bool
+        ensures apart { result ≡ true → (c : ℕ) → ¬ (specs.Clash self other c) }
+        ensures clash { result ≡ false → (c : ℕ) × specs.Clash self other c }
+    {
+        for c in 0..64u32 {
+            let ours = has(self.writes, c);
+            let theirs = has(other.writes, c);
+            if ours && (theirs || has(other.reads, c)) || theirs && has(self.reads, c) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Whether the systems may run in this order: it names each once, and any two that aren't independent stay as they are
+/// in the list.
+pub fn allowed(order: &[u32], systems: &[Access]) -> bool
+    ensures { result ≡ true → specs.Allowed order.now systems.now }
+{
+    if order.len() != systems.len() {
+        return false;
+    }
+    for j in 0..order.len() {
+        let later = order[j] as usize;
+        if later >= systems.len() {
+            return false;
+        }
+        for i in 0..j {
+            let earlier = order[i] as usize;
+            if earlier >= systems.len() || earlier == later {
+                return false;
+            }
+            if later < earlier && !systems[later].independent(systems[earlier]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// What a query asks for: the tables with all components of `need` and none of `without`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ask {
+    pub need: u64,
+    pub without: u64,
+}
+
+/// The rules of a game. They never change while it runs: all that does is in the `State`, or comes in as `Input`.
+pub trait Game: Drop {
+    /// What the players and the network give to one tick.
+    type Input;
+
+    /// What each system reads and writes, in the order of the systems. It has to be the same every time.
+    fn systems(&self) -> &[Access];
+
+    /// The queries that systems use. It has to be the same every time.
+    fn queries(&self) -> &[Ask];
+
+    /// Runs system number `system`. `queries` are those of `queries()`, up to date.
+    fn run(&self, system: usize, view: &mut View<'_>, queries: &[Query], input: &Self::Input, queue: &mut Queue);
+}
+
+/// The state, as one system may use it. No entity comes, goes or moves while systems run.
+#[derive(Drop)]
+pub struct View<'a> {
+    state: &'a mut State,
+    access: Access,
+    tick: u64,
+}
+
+impl View<'_> {
+    /// The tick that this is, from 1 on.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// How many tables there are.
+    pub fn tables(&self) -> usize {
+        self.state.world().tables().len()
+    }
+
+    /// The components of a table, or 0 if there is no such table.
+    pub fn mask(&self, table: u32) -> u64 {
+        let tables = self.state.world().tables();
+        if (table as usize) < tables.len() { tables[table as usize].mask() } else { 0 }
+    }
+
+    /// The entities of a table, sorted. The value at place r of a column belongs to the entity at place r here.
+    pub fn ids(&self, table: u32) -> &[Entity] {
+        let tables = self.state.world().tables();
+        if (table as usize) < tables.len() { tables[table as usize].ids() } else { &[] }
+    }
+
+    /// The table and row of a living entity.
+    pub fn get(&self, e: Entity) -> Option<(u32, u32)> {
+        self.state.world().get(e)
+    }
+
+    /// The entity that lives in a slot.
+    pub fn entity_at(&self, slot: u32) -> Option<Entity> {
+        self.state.world().entity_at(slot)
+    }
+
+    /// Every entity's slot is lower than this.
+    pub fn slot_count(&self) -> u32 {
+        self.state.world().slot_count()
+    }
+
+    pub fn tags(&self) -> &Tags {
+        self.state.tags()
+    }
+
+    pub fn links(&self) -> &Links {
+        self.state.links()
+    }
+
+    /// The pairs of the last tick's commit.
+    pub fn pairs(&self) -> &Pairs {
+        self.state.pairs()
+    }
+
+    pub fn rare(&self, kind: u32) -> Option<&Rare<Value>> {
+        self.state.rare(kind)
+    }
+
+    /// Whether the system said that it reads or writes this component.
+    fn may_read(&self, component: u32) -> bool
+        ensures { result ≡ specs.may_read self.now.access component }
+    {
+        has(self.access.reads, component) || has(self.access.writes, component)
+    }
+
+    /// All values of a component in one table. `None` if the table lacks it, or if the system didn't declare it.
+    pub fn read(&self, table: u32, component: u32) -> Option<Cells<'_>>
+        ensures { (a : _) → result ≡ Some a → specs.may_read self.now.access component ≡ true }
+    {
+        let tables = self.state.world().tables();
+        if self.may_read(component) && (table as usize) < tables.len() {
+            tables[table as usize].read(component)
+        } else {
+            None
+        }
+    }
+
+    /// One value of a living entity, under the same rule.
+    pub fn value(&self, e: Entity, component: u32) -> Option<Value>
+        ensures { (a : _) → result ≡ Some a → specs.may_read self.now.access component ≡ true }
+    {
+        if !self.may_read(component) {
+            return None;
+        }
+        let (table, row) = self.state.world().get(e)?;
+        let tables = self.state.world().tables();
+        if (table as usize) < tables.len() && (row as usize) < tables[table as usize].len() {
+            tables[table as usize].get(row as usize, component)
+        } else {
+            None
+        }
+    }
+
+    /// All values of a component in one table, to change. `None` if the table lacks it, or if the system didn't say that
+    /// it writes it. The component that holds the links' targets is never lent: `Queue::link` changes it.
+    pub fn write(&mut self, table: u32, component: u32) -> Option<CellsMut<'_>>
+        ensures declared { (w : _) → result ≡ Some w → specs.bit self.old.access.writes component ≡ true }
+        ensures refused { specs.bit self.old.access.writes component ≡ false → self.new ≡ self.old }
+    {
+        if !has(self.access.writes, component) {
+            return None;
+        }
+        self.state.write(table, component, self.tick)
+    }
+
+    /// `write` of one component beside another to read. `None` too if they are the same.
+    pub fn write_read(&mut self, table: u32, component: u32, other: u32) -> Option<(CellsMut<'_>, Cells<'_>)>
+        ensures declared {
+            (w : _) → result ≡ Some w
+            → (specs.bit self.old.access.writes component ≡ true) × (specs.may_read self.old.access other ≡ true)
+        }
+        ensures refused { specs.bit self.old.access.writes component ≡ false → self.new ≡ self.old }
+    {
+        if !has(self.access.writes, component) || !self.may_read(other) {
+            return None;
+        }
+        self.state.write_read(table, component, other, self.tick)
+    }
+
+    /// `write` of one component beside two others to read, which may be the same.
+    pub fn write_read2(&mut self, table: u32, component: u32, first: u32, second: u32)
+        -> Option<(CellsMut<'_>, Cells<'_>, Cells<'_>)>
+        ensures declared {
+            (w : _) → result ≡ Some w
+            → (specs.bit self.old.access.writes component ≡ true)
+              × (specs.may_read self.old.access first ≡ true) × (specs.may_read self.old.access second ≡ true)
+        }
+        ensures refused { specs.bit self.old.access.writes component ≡ false → self.new ≡ self.old }
+    {
+        if !has(self.access.writes, component) || !self.may_read(first) || !self.may_read(second) {
+            return None;
+        }
+        self.state.write_read2(table, component, first, second, self.tick)
+    }
+}
+
+/// A running game.
+#[derive(Drop)]
+pub struct Sim<G: Game> {
+    game: G,
+    state: State,
+    tick: u64,
+    /// One for each of the game's queries.
+    queries: Vec<Query>,
+    /// One for each system. The commit takes them in this order.
+    queues: Vec<Queue>,
+    tree: Tree,
+}
+
+impl<G: Game> Sim<G> {
+    /// Goes on from this state, which was last changed in tick `tick`. A new game fills a `State` with a commit of tick 0.
+    pub fn new(game: G, state: State, tick: u64) -> Sim<G> {
+        let mut queries = Vec::new();
+        for ask in game.queries() {
+            queries.push(Query::new(ask.need, ask.without));
+        }
+        let mut queues = Vec::new();
+        for _system in game.systems() {
+            queues.push(Queue::new());
+        }
+        Sim { game, state, tick, queries, queues, tree: Tree::new() }
+    }
+
+    pub fn game(&self) -> &G {
+        &self.game
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The last tick that is done.
+    pub fn tick(&self) -> u64
+        ensures { result ≡ self.now.tick }
+    {
+        self.tick
+    }
+
+    /// Does one tick, with the systems in the order of the list.
+    pub fn step(&mut self, input: &G::Input) -> Report
+        ensures { self.old.tick < 2 ^ 64 - 1 → self.new.tick ≡ self.old.tick + 1 }
+    {
+        self.begin();
+        for system in 0..self.queues.len() {
+            self.run(system, input);
+        }
+        self.state.commit(&mut self.queues, self.tick)
+    }
+
+    /// Does one tick, with the systems in another order. `None`, and nothing happens, unless it is `allowed`.
+    pub fn step_in(&mut self, order: &[u32], input: &G::Input) -> Option<Report>
+        ensures { (r : _) → result ≡ Some r → self.old.tick < 2 ^ 64 - 1 → self.new.tick ≡ self.old.tick + 1 }
+        ensures refused { result ≡ None → self.new ≡ self.old }
+    {
+        if !allowed(order, self.game.systems()) {
+            return None;
+        }
+        self.begin();
+        for n in 0..order.len() {
+            self.run(order[n] as usize, input);
+        }
+        Some(self.state.commit(&mut self.queues, self.tick))
+    }
+
+    /// The state's hash. It reads again only what was written since the last time.
+    pub fn hash(&mut self) -> u64 {
+        self.tree.update(&self.state, self.tick)
+    }
+
+    /// The hashes of all parts, as of the last call of `hash`. `tree::compare` finds where two of them differ.
+    pub fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// Goes to the next tick. No table comes or goes until the commit, so the queries stay right for all systems.
+    fn begin(&mut self)
+        ensures { self.old.tick < 2 ^ 64 - 1 → self.new.tick ≡ self.old.tick + 1 }
+    {
+        self.tick = self.tick.saturating_add(1);
+        for q in 0..self.queries.len() {
+            self.queries[q].refresh(self.state.world().tables());
+        }
+    }
+
+    /// Runs one system. Its queue is at its own place, whenever it runs.
+    fn run(&mut self, system: usize, input: &G::Input)
+        ensures { self.new.tick ≡ self.old.tick }
+    {
+        let systems = self.game.systems();
+        if system < systems.len() && system < self.queues.len() {
+            let mut view = View { state: &mut self.state, access: systems[system], tick: self.tick };
+            self.game.run(system, &mut view, &self.queries, input, &mut self.queues[system]);
+        }
+    }
+}

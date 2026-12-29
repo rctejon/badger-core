@@ -6,3 +6,5 @@ pub mod Clock
 pub from Clock use *
 pub mod Tree
 pub from Tree use *
+pub mod Step
+pub from Step use *
